@@ -39,7 +39,7 @@ function isSolarUpHtml(body) {
 }
 
 function isCrmHtml(body) {
-  return body.includes('MES CRM');
+  return body.includes('<title>מערכת ניהול הלידים</title>') || body.includes('MES CRM');
 }
 
 if (skipIfNoBase()) {
