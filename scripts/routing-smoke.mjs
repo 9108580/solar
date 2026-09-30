@@ -54,10 +54,10 @@ if (skipIfNoBase()) {
     assert.equal(isCrmHtml(res.body), false);
   });
 
-  test('GET /APP is 308 to /APP/', async () => {
+  test('GET /APP redirects to the dedicated Solar UP domain', async () => {
     const res = await fetchFollow('/APP?x=1');
     assert.equal(res.status, 308);
-    assert.match(res.location, /\/APP\//);
+    assert.match(res.location, /^https:\/\/up\.mes\.bet\//);
     assert.match(res.location, /[?&]x=1/);
   });
 
@@ -76,13 +76,6 @@ if (skipIfNoBase()) {
       assert.equal(isSolarUpHtml(res.body), true, path);
       assert.equal(isQuotesHtml(res.body), false, path);
     }
-  });
-
-  test('GET /APP/api/cron/plant-sync is not quotes HTML', async () => {
-    const res = await fetchFollow('/APP/api/cron/plant-sync');
-    assert.notEqual(res.status, 308);
-    assert.equal(isQuotesHtml(res.body), false);
-    assert.equal(res.contentType.includes('text/html') && isQuotesHtml(res.body), false);
   });
 
   test('GET /crm is 308 to /crm/', async () => {

@@ -25,19 +25,19 @@ test('returns a real 404 after filesystem and explicit rewrites miss', () => {
     { handle: 'filesystem' },
     { src: '/.*', status: 404 },
   ]);
-  assert.ok(routes.some((route) => route.src === '/APP/' && route.dest?.includes('solar-up')));
+  assert.ok(routes.some((route) => route.src === '/APP/' && route.headers?.Location === 'https://up.mes.bet/'));
   assert.ok(routes.some((route) => route.src === '/crm/' && route.dest?.includes('mes-crm')));
   assert.ok(routes.some((route) => route.src === '/q/(.*)' && route.dest === '/index.html'));
 });
 
-test('canonical /APP redirects to /APP/ with 308', () => {
+test('canonical /APP redirects to the dedicated domain with 308', () => {
   const rule = (vercel.redirects ?? []).find((item) => item.source === '/APP');
   assert.ok(rule, 'missing /APP redirect');
-  assert.equal(rule.destination, '/APP/');
+  assert.equal(rule.destination, 'https://up.mes.bet/');
   assert.equal(rule.statusCode, 308);
   const route = (vercel.routes ?? []).find((item) => item.src === '/APP');
   assert.equal(route?.status, 308);
-  assert.equal(route?.headers?.Location, '/APP/');
+  assert.equal(route?.headers?.Location, 'https://up.mes.bet/');
 });
 
 test('canonical /crm redirects to /crm/ with 308', () => {
@@ -66,12 +66,17 @@ test('lowercase /app redirects only its root to the new Solar UP domain', () => 
   assert.equal(sources.includes('/app/:path*'), false);
 });
 
-test('proxies /APP/ and nested APP paths to solar-up without stripping /APP', () => {
-  const rules = vercel.rewrites ?? [];
-  const rootApp = rules.find((item) => item.source === '/APP/');
-  const nested = rules.find((item) => item.source === '/APP/:path(.*)');
-  assert.equal(rootApp?.destination, 'https://solar-up.vercel.app/APP/');
-  assert.equal(nested?.destination, 'https://solar-up.vercel.app/APP/:path*');
+test('redirects old APP pages but keeps API callbacks proxied', () => {
+  const root = vercel.redirects.find((item) => item.source === '/APP/');
+  assert.equal(root?.destination, 'https://up.mes.bet/');
+  const routes = vercel.routes ?? [];
+  const api = routes.findIndex((item) => item.src === '/APP/api/(.*)');
+  const pages = routes.findIndex((item) => item.src === '/APP/(.*)');
+  assert.ok(api >= 0 && pages > api);
+  assert.equal(routes[api].dest, 'https://up.mes.bet/api/$1');
+  assert.equal(routes[pages].headers?.Location, 'https://up.mes.bet/$1');
+  assert.equal(routes[pages].status, 308);
+  assert.equal(vercel.rewrites.find((item) => item.source === '/APP/api/:path(.*)')?.destination, 'https://up.mes.bet/api/:path*');
 });
 
 test('proxies /crm/ and nested CRM paths to mes-crm', () => {
@@ -82,9 +87,9 @@ test('proxies /crm/ and nested CRM paths to mes-crm', () => {
   assert.equal(nested?.destination, 'https://mes-crm-ten.vercel.app/crm/:path*');
 });
 
-test('APP and CRM rewrites are declared before quote SPA routes', () => {
+test('APP API and CRM rewrites are declared before quote SPA routes', () => {
   const sources = (vercel.rewrites ?? []).map((item) => item.source);
-  assert.ok(sources.indexOf('/APP/') < sources.indexOf('/q/:path*'));
+  assert.ok(sources.indexOf('/APP/api/:path(.*)') < sources.indexOf('/q/:path*'));
   assert.ok(sources.indexOf('/crm/') < sources.indexOf('/q/:path*'));
 });
 

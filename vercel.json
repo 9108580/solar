@@ -20,7 +20,12 @@
     },
     {
       "source": "/APP",
-      "destination": "/APP/",
+      "destination": "https://up.mes.bet/",
+      "statusCode": 308
+    },
+    {
+      "source": "/APP/",
+      "destination": "https://up.mes.bet/",
       "statusCode": 308
     },
     {
@@ -31,12 +36,8 @@
   ],
   "rewrites": [
     {
-      "source": "/APP/",
-      "destination": "https://solar-up.vercel.app/APP/"
-    },
-    {
-      "source": "/APP/:path(.*)",
-      "destination": "https://solar-up.vercel.app/APP/:path*"
+      "source": "/APP/api/:path(.*)",
+      "destination": "https://up.mes.bet/api/:path*"
     },
     {
       "source": "/crm/",
@@ -93,7 +94,7 @@
       "src": "/APP",
       "status": 308,
       "headers": {
-        "Location": "/APP/"
+        "Location": "https://up.mes.bet/"
       }
     },
     {
@@ -105,11 +106,21 @@
     },
     {
       "src": "/APP/",
-      "dest": "https://solar-up.vercel.app/APP/"
+      "status": 308,
+      "headers": {
+        "Location": "https://up.mes.bet/"
+      }
+    },
+    {
+      "src": "/APP/api/(.*)",
+      "dest": "https://up.mes.bet/api/$1"
     },
     {
       "src": "/APP/(.*)",
-      "dest": "https://solar-up.vercel.app/APP/$1"
+      "status": 308,
+      "headers": {
+        "Location": "https://up.mes.bet/$1"
+      }
     },
     {
       "src": "/crm/",
