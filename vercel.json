@@ -9,6 +9,16 @@
   },
   "redirects": [
     {
+      "source": "/app",
+      "destination": "https://up.mes.bet/",
+      "statusCode": 308
+    },
+    {
+      "source": "/app/",
+      "destination": "https://up.mes.bet/",
+      "statusCode": 308
+    },
+    {
       "source": "/APP",
       "destination": "/APP/",
       "statusCode": 308
@@ -65,6 +75,20 @@
     }
   ],
   "routes": [
+    {
+      "src": "/app",
+      "status": 308,
+      "headers": {
+        "Location": "https://up.mes.bet/"
+      }
+    },
+    {
+      "src": "/app/",
+      "status": 308,
+      "headers": {
+        "Location": "https://up.mes.bet/"
+      }
+    },
     {
       "src": "/APP",
       "status": 308,

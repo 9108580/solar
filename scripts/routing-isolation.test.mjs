@@ -50,13 +50,19 @@ test('canonical /crm redirects to /crm/ with 308', () => {
   assert.equal(route?.headers?.Location, '/crm/');
 });
 
-test('does not alias lowercase /app to Solar UP', () => {
+test('lowercase /app redirects only its root to the new Solar UP domain', () => {
   const sources = [
     ...(vercel.redirects ?? []).map((item) => item.source),
     ...(vercel.rewrites ?? []).map((item) => item.source),
   ];
-  assert.equal(sources.includes('/app'), false);
-  assert.equal(sources.includes('/app/'), false);
+  for (const source of ['/app', '/app/']) {
+    const rule = vercel.redirects.find((item) => item.source === source);
+    assert.equal(rule?.destination, 'https://up.mes.bet/');
+    assert.equal(rule?.statusCode, 308);
+    const route = vercel.routes.find((item) => item.src === source);
+    assert.equal(route?.headers?.Location, 'https://up.mes.bet/');
+    assert.equal(route?.status, 308);
+  }
   assert.equal(sources.includes('/app/:path*'), false);
 });
 

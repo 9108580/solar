@@ -107,10 +107,10 @@ if (skipIfNoBase()) {
     assert.equal(res.contentType.includes('text/html') && /הצעת מחיר/.test(res.body), false);
   });
 
-  test('GET /app is not the quotes calculator', async () => {
-    const res = await fetchFollow('/app', { redirect: 'follow' });
-    assert.equal(res.status, 404);
-    assert.equal(isSolarUpHtml(res.body), false);
+  test('GET /app redirects to the dedicated Solar UP domain', async () => {
+    const res = await fetchFollow('/app');
+    assert.equal(res.status, 308);
+    assert.equal(res.location, 'https://up.mes.bet/');
   });
 
   test('GET /foo is 404, not quotes SPA', async () => {
