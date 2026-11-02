@@ -1889,7 +1889,7 @@ const SignaturePad = ({ onSave }) => {
 /** מפתחות localStorage — תיקיית הפרויקט: הצעות מחיר (לשעבר solar-final) */
 const APP_STORAGE_PREFIX = 'hatzaot-mechir';
 /** קוד כניסה למנהל (שדה ההתחברות) */
-const ADMIN_LOGIN = 'coca';
+const ADMIN_LOGIN = 'coca777';
 const ADMIN_SETTINGS_STORAGE_KEY = `${APP_STORAGE_PREFIX}-admin-settings-v1`;
 const LOGIN_INPUT_STORAGE_KEY = `${APP_STORAGE_PREFIX}-last-login-input`;
 const REMEMBER_LOGIN_STORAGE_KEY = `${APP_STORAGE_PREFIX}-remember-login`;

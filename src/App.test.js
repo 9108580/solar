@@ -31,7 +31,7 @@ test('renders login screen without crashing', () => {
 
 test('DC input accepts panel-derived decimal power without a step mismatch', () => {
   const { container } = render(<MemoryRouter><App /></MemoryRouter>);
-  fireEvent.change(container.querySelector('input'), { target: { value: 'coca' } });
+  fireEvent.change(container.querySelector('input'), { target: { value: 'coca777' } });
   fireEvent.click(screen.getByRole('button', { name: /היכנס למערכת/ }));
   const dc = screen.getByRole('spinbutton', { name: 'גודל מערכת DC רצוי (kWp)' });
   [22.75, 50.05, 49.875, 35].forEach((value) => {
