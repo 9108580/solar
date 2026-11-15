@@ -5914,7 +5914,7 @@ export default function App() {
                           <li className="flex items-start gap-4">
                             <CheckCircle className="mt-1 h-6 w-6 shrink-0 text-green-500 sm:h-7 sm:w-7" />
                             <span>
-                              אחריות התקנה <strong className="font-black text-slate-900">36 חודשים</strong>.
+                              אחריות להתקנה המכנית — <strong className="font-black text-slate-900">10 שנים</strong>.
                             </span>
                           </li>
                         </ul>
