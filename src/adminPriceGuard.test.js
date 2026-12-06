@@ -55,3 +55,52 @@ test('saving an advisor is independent from password confirmation for a changed 
   expect(price.value).toBe('0.2');
   expect(revision).toBe(2);
 });
+
+test('opening the price list, signing in again and returning to a tab reload newer server prices', async () => {
+  const payload = {
+    ...Object.fromEntries(REQUIRED_PRICING_SETTINGS.map(key => [key, 1])),
+    agents: [], panels: [{id:'p1', powerWatts:500, pricePerWattUsd:0.12}],
+    inverters:[{id:'solis15',name:'SOLIS 15',cost:340,capacityKw:15}],
+    optimizerPrices:{se1to1:0,se1to2:0,tigo:0,sungrow:0},
+    tariffBands:[{upToKw:null,agorotPerKwh:48}],
+  };
+  let revision = 0;
+  let cost = 340;
+  const query = { select:()=>query, eq:()=>query, maybeSingle:async()=>({data:{payload:{...payload,inverters:[{...payload.inverters[0],cost}]},revision}}), order:async()=>({data:[]}) };
+  const rpc = jest.fn();
+  getSupabase.mockReturnValue({ from:()=>query,rpc });
+  const {container} = render(<MemoryRouter><App /></MemoryRouter>);
+  const click = async name=>fireEvent.click(await screen.findByRole('button',{name}));
+  const login = async () => {
+    fireEvent.change(container.querySelector('input'), {target:{value:'coca777'}});
+    fireEvent.submit(container.querySelector('input').closest('form'));
+    await screen.findByRole('button',{name:/ניהול עלויות/});
+  };
+  await login();
+  await click(/ניהול עלויות/);
+  await click(/^מחירון ממירים$/);
+  await screen.findByDisplayValue('340');
+  await click(/התנתק/);
+  revision++;
+  cost = 3400;
+  await login();
+  await click(/ניהול עלויות/);
+  await screen.findByDisplayValue('3400');
+  await click(/^מכירות$/);
+  revision++;
+  cost = 3500;
+  await click(/ניהול עלויות/);
+  await screen.findByDisplayValue('3500');
+  revision++;
+  cost = 3600;
+  fireEvent.focus(window);
+  const currentPrice = await screen.findByDisplayValue('3600');
+  fireEvent.change(currentPrice, {target:{value:'3550'}});
+  revision++;
+  cost = 3700;
+  fireEvent.focus(window);
+  await screen.findByRole('button',{name:/טעינה מחדש של המחירון/});
+  expect(currentPrice.value).toBe('3550');
+  expect(screen.getByRole('button',{name:/שמור לענן עכשיו/})).toBeDisabled();
+  expect(rpc).not.toHaveBeenCalled();
+});

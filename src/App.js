@@ -2082,49 +2082,101 @@ export default function App() {
     }
   }, [supabase, conflict]);
 
-  /** Pricing is usable only after a complete payload has been confirmed by Supabase. */
+  // A login or a newly opened admin screen can reuse a tab that loaded an older catalog.
+  const role = currentUser?.role;
+  const viewingAdmin = activeTab === 'admin';
   useEffect(() => {
+    const unavailable = 'לא ניתן לטעון את המחירון מהשרת. יש לבדוק את החיבור ולנסות שוב.';
     if (!supabase) {
-      setPricingSettingsState({ phase: 'error', message: 'לא ניתן לחשב הצעה כעת – נתוני התמחור לא נטענו. יש לנסות שוב או לפנות למנהל.' });
+      setPricingSettingsState({ phase: 'error', message: unavailable });
       return undefined;
     }
     let cancelled = false;
-    (async () => {
+    let reading = false;
+    let lastReadSucceeded = false;
+    const refresh = async (versionOnly = false) => {
+      if (reading || busy.current) return;
+      reading = true;
+      const previousRevision = revision.current;
+      const currentRead = () => !cancelled && !busy.current && revision.current === previousRevision;
       try {
-      const { data, error } = await supabase.from('admin_settings').select('payload,revision').eq('id', 1).maybeSingle();
-      if (cancelled) return;
-      if (error) {
-        console.warn('Supabase admin_settings load:', error.message);
-        setPricingSettingsState({ phase: 'error', message: 'לא ניתן לחשב הצעה כעת – נתוני התמחור לא נטענו. יש לנסות שוב או לפנות למנהל.' });
-        return;
-      }
-      if (data?.payload && typeof data.payload === 'object') {
-        const merged = normalizeAdminSettings(data.payload);
-        confirmed.current = merged;
-        revision.current = data.revision;
-        setConfirmedPrices(merged);
-        setAdminPrices(merged);
-        try {
-          window.localStorage.setItem(ADMIN_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
-        } catch (_) { /* ignore */ }
-        try {
-          validatePricingSettings(merged);
-          setPricingSettingsState({ phase: 'ready', message: '' });
-        } catch (validationError) {
-          setPricingSettingsState({ phase: 'error', message: 'לא ניתן לחשב הצעה כעת – נתוני התמחור אינם תקינים. יש לפנות למנהל.' });
-          console.warn('Invalid admin pricing settings:', validationError.message);
+        if (versionOnly && lastReadSucceeded && previousRevision != null) {
+          const check = await supabase.from('admin_settings').select('revision').eq('id', 1).maybeSingle();
+          if (check.error) throw check.error;
+          if (!currentRead() || check.data?.revision === previousRevision) return;
         }
-      } else {
-        setPricingSettingsState({ phase: 'error', message: 'לא ניתן לחשב הצעה כעת – נתוני התמחור לא הוגדרו. יש לפנות למנהל.' });
+        const {data, error} = await supabase.from('admin_settings').select('payload,revision').eq('id', 1).maybeSingle();
+        if (error) throw error;
+        if (!currentRead()) return;
+        if (!data?.payload || data.revision == null) throw new Error(unavailable);
+        if (previousRevision == null || data.revision !== previousRevision) {
+          const base = confirmed.current;
+          const dirty = Object.keys(latestDraft.current).some(k => latestDraft.current[k] !== base[k]);
+          const next = normalizeAdminSettings(data.payload);
+          confirmed.current = next;
+          revision.current = data.revision;
+          setConfirmedPrices(next);
+          if (dirty) {
+            setConflict(true);
+            setAdminCloudSaveFeedback({type:'error', text:'המחירון השתנה במכשיר אחר. הטיוטה שלך נשמרה במסך. יש לטעון את המחירון העדכני לפני עריכה חוזרת.'});
+          } else {
+            latestDraft.current = next;
+            setAdminPrices(next);
+            setConflict(false);
+            setAdminCloudSaveFeedback(null);
+          }
+        }
+        validatePricingSettings(confirmed.current);
+        lastReadSucceeded = true;
+        setPricingSettingsState({phase:'ready',message:''});
+      } catch (error) {
+        lastReadSucceeded = false;
+        if (currentRead()) setPricingSettingsState({phase:'error', message:error.message || unavailable});
+      } finally {
+        reading = false;
       }
-      } catch (loadError) {
-        if (cancelled) return;
-        console.warn('Supabase admin_settings load:', loadError?.message || loadError);
-        setPricingSettingsState({ phase: 'error', message: 'לא ניתן לחשב הצעה כעת – נתוני התמחור לא נטענו. יש לנסות שוב או לפנות למנהל.' });
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [supabase]);
+    };
+    if (revision.current == null || role) setPricingSettingsState({phase:'loading', message:''});
+    void refresh();
+    const onVisible = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener('focus', onVisible);
+    window.addEventListener('pageshow', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    const interval = role && role !== 'viewer' ? setInterval(() => {
+      if (!document.hidden) void refresh(true);
+    }, 60000) : null;
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      window.removeEventListener('focus', onVisible);
+      window.removeEventListener('pageshow', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [supabase, role, viewingAdmin]);
+
+  const hasDraftChanges = Object.keys(adminDraft).some(k => adminDraft[k] !== adminPrices[k]);
+  useEffect(() => {
+    if (!hasDraftChanges && !adminCloudSaving) return undefined;
+    const warn = event => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasDraftChanges, adminCloudSaving]);
+
+  const discardAdminDraft = () => {
+    latestDraft.current = confirmed.current;
+    setAdminPrices(confirmed.current);
+    setPasswordNeeded(false);
+    setPricePassword('');
+    setConflict(false);
+    setAdminCloudSaveFeedback(null);
+  };
+  const mayLeaveAdmin = () => {
+    if (!viewingAdmin) return true;
+    if (busy.current) return false;
+    if (hasDraftChanges && !window.confirm('יש שינויים שטרם נשמרו. לצאת ולבטל את השינויים?')) return false;
+    discardAdminDraft();
+    return true;
+  };
 
   useEffect(() => {
     if (revision.current == null || conflict || adminDraft === confirmed.current) return undefined;
@@ -2611,6 +2663,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    if (!mayLeaveAdmin()) return;
     setCurrentUser(null);
     setGeneratedQuote(null);
     setQuoteDraft(null);
@@ -3749,6 +3802,7 @@ export default function App() {
               <>
             <button
               onClick={() => {
+                if (!mayLeaveAdmin()) return;
                 if (activeTab === 'priceConfirm') {
                   setQuoteDraft(null);
                   setAgentOfferPriceInput('');
@@ -3796,7 +3850,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => saveDraft()}
-                      disabled={adminCloudSaving}
+                      disabled={adminCloudSaving || conflict || revision.current == null}
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold text-white shadow-lg transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none disabled:hover:scale-100"
                       style={{ background: 'linear-gradient(135deg, #0d9488, #14b8a6)', boxShadow: '0 4px 15px rgba(20,184,166,0.35)' }}
                     >
@@ -3807,7 +3861,10 @@ export default function App() {
                       )}
                       {adminCloudSaving ? 'מעלה קבצים ושומר…' : 'שמור לענן עכשיו'}
                     </button>
-                    {passwordNeeded && (
+                    {conflict && <button type="button" onClick={() => window.location.reload()}>טעינה מחדש של המחירון וביטול הטיוטה</button>}
+                    {pricingSettingsState.phase === 'loading' && <p role="status">טוען מחירון עדכני…</p>}
+                    {pricingSettingsState.phase === 'error' && <p role="alert">{pricingSettingsState.message}</p>}
+                    {passwordNeeded && !conflict && (
                       <div role="dialog" aria-modal="true" aria-labelledby="price-password-label" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
                         <form className="w-full max-w-sm space-y-4 rounded-2xl bg-slate-900 p-6 text-white" onSubmit={event => {
                           event.preventDefault();
@@ -3829,7 +3886,7 @@ export default function App() {
                         </form>
                       </div>
                     )}
-                    {adminCloudSaveFeedback && (
+                    {adminCloudSaveFeedback && (adminCloudSaveFeedback.type !== 'success' || !hasDraftChanges) && (
                       <span
                         className={`text-sm font-medium ${adminCloudSaveFeedback.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}
                         role="status"
