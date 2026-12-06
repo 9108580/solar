@@ -2012,60 +2012,75 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('sales'); 
   const [openAdminSection, setOpenAdminSection] = useState('panels'); 
   
-  const [adminPrices, setAdminPrices] = useState(() => ({ ...EMPTY_ADMIN_SETTINGS }));
+  const [adminPrices, setConfirmedPrices] = useState(() => ({ ...EMPTY_ADMIN_SETTINGS }));
+  const [adminDraft, setAdminPrices] = useState(adminPrices);
   const [pricingSettingsState, setPricingSettingsState] = useState({ phase: 'loading', message: '' });
   const [urbanPremiumCities, setUrbanPremiumCities] = useState(DEFAULT_URBAN_PREMIUM_CITIES);
-
   const supabase = useMemo(() => getSupabase(), []);
-  const skipNextSupabasePersist = useRef(false);
-  const supabaseHydrated = useRef(false);
-  const cloudPersistTimerRef = useRef(null);
-
+  const confirmed = useRef(adminPrices);
+  const revision = useRef(null);
+  const busy = useRef(false);
   const [adminCloudSaving, setAdminCloudSaving] = useState(false);
   const [adminCloudSaveFeedback, setAdminCloudSaveFeedback] = useState(null);
+  const [passwordNeeded, setPasswordNeeded] = useState(false);
+  const [pricePassword, setPricePassword] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const latestDraft = useRef(adminDraft);
+  latestDraft.current = adminDraft;
+  const [retrySave, setRetrySave] = useState(0);
 
-  const handleSaveAdminToCloud = useCallback(async () => {
-    if (!supabase) {
-      setAdminCloudSaveFeedback({ type: 'error', text: 'אין חיבור ל-Supabase. הגדירו REACT_APP_SUPABASE_URL ו-REACT_APP_SUPABASE_ANON_KEY.' });
-      return;
-    }
-    if (!supabaseHydrated.current) {
-      setAdminCloudSaveFeedback({ type: 'error', text: 'עדיין טוען מהשרת — נסו שוב בעוד רגע.' });
-      return;
-    }
-    clearTimeout(cloudPersistTimerRef.current);
-    cloudPersistTimerRef.current = null;
-    setAdminCloudSaveFeedback(null);
+  const saveDraft = useCallback(async (password = null) => {
+    if (!supabase || busy.current || revision.current == null || conflict) return;
+    const draft = latestDraft.current;
+    const base = confirmed.current;
+    const changed = Object.keys(draft).filter(k => draft[k] !== base[k]);
+    if (!changed.length) return;
+    busy.current = true;
     setAdminCloudSaving(true);
     try {
-      validatePricingSettings(adminPrices);
-      const payloadForCloud = await prepareAdminPricesForCloud(supabase, adminPrices);
-      const { error } = await supabase
-        .from('admin_settings')
-        .upsert(
-          { id: 1, payload: payloadForCloud, updated_at: new Date().toISOString() },
-          { onConflict: 'id' }
-        );
+      // Save advisors independently even if another field contains an unfinished price.
+      const keys = changed.includes('agents') ? ['agents'] : changed;
+      const patch = Object.fromEntries(keys.map(k => [k, draft[k]]));
+      if (!keys.includes('agents')) validatePricingSettings({ ...base, ...patch });
+      const prepared = await prepareAdminPricesForCloud(supabase, patch);
+      const sendKeys = keys.includes('panels') ? [...new Set([...keys, 'panelPricePerWattUsd','panelPowerWatts','panelLogo','panelDatasheet'])] : keys;
+      const changes = Object.fromEntries(sendKeys.map(k => [k, prepared[k]]));
+      const {data, error} = await supabase.rpc('save_admin_settings', {
+        changes, expected_revision: revision.current, price_password: password,
+      });
       if (error) throw error;
-      skipNextSupabasePersist.current = true;
-      setAdminPrices(payloadForCloud);
-      setPricingSettingsState({ phase: 'ready', message: '' });
-      try {
-        window.localStorage.setItem(ADMIN_SETTINGS_STORAGE_KEY, JSON.stringify(payloadForCloud));
-      } catch (_) { /* ignore */ }
-      setAdminCloudSaveFeedback({ type: 'success', text: 'נשמר לענן בהצלחה.' });
-      window.setTimeout(() => setAdminCloudSaveFeedback(null), 4000);
-    } catch (err) {
-      let msg = err?.message || String(err);
-      if (/statement timeout/i.test(msg)) {
-        msg =
-          'השמירה לענן נכשלה (קובץ גדול מדי ל-Postgres). הריצו ב-Supabase את supabase/admin_assets_storage.sql, ודאו שאין טריגר admin_settings_history. אחר כך נסו שוב.';
+      if (data?.status === 'conflict') {
+        setConflict(true);
+        throw new Error('ההגדרות עודכנו במכשיר אחר. יש לרענן את הדף ולבדוק את השינויים לפני שמירה חוזרת.');
       }
-      setAdminCloudSaveFeedback({ type: 'error', text: msg });
+      if (['password_required','wrong_password','rate_limited'].includes(data?.status)) {
+        setPasswordNeeded(true);
+        if (data.status === 'wrong_password') throw new Error('הסיסמה שגויה. המחיר לא נשמר.');
+        if (data.status === 'rate_limited') throw new Error('בוצעו יותר מדי ניסיונות. נסו שוב בעוד חמש דקות.');
+        setAdminCloudSaveFeedback(null);
+        return;
+      }
+      if (data?.status !== 'saved') throw new Error('השמירה נכשלה.');
+      revision.current = data.revision;
+      const next = { ...base, ...changes };
+      confirmed.current = next;
+      setConfirmedPrices(next);
+      setAdminPrices(current => {
+        const merged = {...current};
+        for (const k of sendKeys) if (current[k] === draft[k]) merged[k] = next[k];
+        return merged;
+      });
+      if (!keys.includes('agents')) setPasswordNeeded(false);
+      if (!keys.includes('agents')) setPricingSettingsState({ phase: 'ready', message: '' });
+      setAdminCloudSaveFeedback({type:'success', text:'נשמר בענן.'});
+    } catch (error) {
+      setAdminCloudSaveFeedback({type:'error', text:error.message || 'השמירה נכשלה.'});
     } finally {
+      busy.current = false;
       setAdminCloudSaving(false);
+      if (latestDraft.current !== draft) setRetrySave(n => n + 1);
     }
-  }, [supabase, adminPrices]);
+  }, [supabase, conflict]);
 
   /** Pricing is usable only after a complete payload has been confirmed by Supabase. */
   useEffect(() => {
@@ -2076,7 +2091,7 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-      const { data, error } = await supabase.from('admin_settings').select('payload').eq('id', 1).maybeSingle();
+      const { data, error } = await supabase.from('admin_settings').select('payload,revision').eq('id', 1).maybeSingle();
       if (cancelled) return;
       if (error) {
         console.warn('Supabase admin_settings load:', error.message);
@@ -2085,17 +2100,17 @@ export default function App() {
       }
       if (data?.payload && typeof data.payload === 'object') {
         const merged = normalizeAdminSettings(data.payload);
-        skipNextSupabasePersist.current = true;
+        confirmed.current = merged;
+        revision.current = data.revision;
+        setConfirmedPrices(merged);
         setAdminPrices(merged);
         try {
           window.localStorage.setItem(ADMIN_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
         } catch (_) { /* ignore */ }
         try {
           validatePricingSettings(merged);
-          supabaseHydrated.current = true;
           setPricingSettingsState({ phase: 'ready', message: '' });
         } catch (validationError) {
-          supabaseHydrated.current = true;
           setPricingSettingsState({ phase: 'error', message: 'לא ניתן לחשב הצעה כעת – נתוני התמחור אינם תקינים. יש לפנות למנהל.' });
           console.warn('Invalid admin pricing settings:', validationError.message);
         }
@@ -2111,43 +2126,12 @@ export default function App() {
     return () => { cancelled = true; };
   }, [supabase]);
 
-  /** שמירה לענן (מושהית) — רק אחרי הידרציה; מדלגת אחרי טעינה משרת */
   useEffect(() => {
-    if (!supabase || !supabaseHydrated.current) return undefined;
-    if (skipNextSupabasePersist.current) {
-      skipNextSupabasePersist.current = false;
-      return undefined;
-    }
-    clearTimeout(cloudPersistTimerRef.current);
-    cloudPersistTimerRef.current = setTimeout(() => {
-      (async () => {
-        try {
-          validatePricingSettings(adminPrices);
-          const payloadForCloud = await prepareAdminPricesForCloud(supabase, adminPrices);
-          const { error } = await supabase
-            .from('admin_settings')
-            .upsert(
-              { id: 1, payload: payloadForCloud, updated_at: new Date().toISOString() },
-              { onConflict: 'id' }
-            );
-          if (error) console.warn('Supabase admin_settings save:', error.message);
-          else {
-            skipNextSupabasePersist.current = true;
-            setAdminPrices(payloadForCloud);
-            setPricingSettingsState({ phase: 'ready', message: '' });
-            try {
-              window.localStorage.setItem(ADMIN_SETTINGS_STORAGE_KEY, JSON.stringify(payloadForCloud));
-            } catch (_) { /* ignore */ }
-          }
-        } catch (e) {
-          console.warn('Supabase admin_settings save:', e?.message || e);
-        } finally {
-          cloudPersistTimerRef.current = null;
-        }
-      })();
-    }, 700);
-    return () => clearTimeout(cloudPersistTimerRef.current);
-  }, [supabase, adminPrices]);
+    if (revision.current == null || conflict || adminDraft === confirmed.current) return undefined;
+    if (passwordNeeded && adminDraft.agents === confirmed.current.agents) return undefined;
+    const timer = setTimeout(() => saveDraft(), 700);
+    return () => clearTimeout(timer);
+  }, [adminDraft, saveDraft, passwordNeeded, conflict, retrySave]);
 
   /** רשימת יישובים לפרמיה אורבנית — מ-Supabase (גיבוי מקומי אם אין חיבור) */
   useEffect(() => {
@@ -3811,7 +3795,7 @@ export default function App() {
                   <div className="mt-5 flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={handleSaveAdminToCloud}
+                      onClick={() => saveDraft()}
                       disabled={adminCloudSaving}
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold text-white shadow-lg transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none disabled:hover:scale-100"
                       style={{ background: 'linear-gradient(135deg, #0d9488, #14b8a6)', boxShadow: '0 4px 15px rgba(20,184,166,0.35)' }}
@@ -3823,6 +3807,28 @@ export default function App() {
                       )}
                       {adminCloudSaving ? 'מעלה קבצים ושומר…' : 'שמור לענן עכשיו'}
                     </button>
+                    {passwordNeeded && (
+                      <div role="dialog" aria-modal="true" aria-labelledby="price-password-label" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+                        <form className="w-full max-w-sm space-y-4 rounded-2xl bg-slate-900 p-6 text-white" onSubmit={event => {
+                          event.preventDefault();
+                          const password = pricePassword;
+                          setPricePassword('');
+                          saveDraft(password);
+                        }}>
+                          <label id="price-password-label" htmlFor="price-password">נדרשת סיסמה נוספת לשמירת שינוי במחיר</label>
+                          <input id="price-password" type="password" dir="ltr" autoFocus autoComplete="off" required
+                            value={pricePassword} onChange={event => setPricePassword(event.target.value)}
+                            className="w-full rounded-lg bg-slate-800 p-2" />
+                          {adminCloudSaveFeedback?.type === 'error' && <p role="alert">{adminCloudSaveFeedback.text}</p>}
+                          <div className="flex gap-4">
+                            <button type="submit" disabled={adminCloudSaving || conflict}>אישור ושמירה</button>
+                            <button type="button" disabled={adminCloudSaving} onClick={() => {
+                              setPricePassword(''); setPasswordNeeded(false); setAdminPrices(confirmed.current); setAdminCloudSaveFeedback(null);
+                            }}>ביטול השינוי</button>
+                          </div>
+                        </form>
+                      </div>
+                    )}
                     {adminCloudSaveFeedback && (
                       <span
                         className={`text-sm font-medium ${adminCloudSaveFeedback.type === 'success' ? 'text-emerald-400' : 'text-red-400'}`}
@@ -3846,7 +3852,7 @@ export default function App() {
                   <div className="p-6 pt-2 border-t border-white/8 space-y-4">
                     <p className="text-sm text-slate-400 mb-4">הוסף את היועצים של החברה. תעודת הזהות תשמש כסיסמת ההתחברות שלהם. בהצעת המחיר מוצגים כ«יועץ אישי» — השם והטלפון יופיעו אוטומטית ובלחצן הווטסאפ.</p>
                     <div className="space-y-3">
-                      {adminPrices.agents.map(agent => (
+                      {adminDraft.agents.map(agent => (
                         <div key={agent.id} className="grid grid-cols-1 gap-3 p-4 bg-black/20 border border-white/8 rounded-xl relative pr-10 md:pr-4">
                           <button onClick={() => removeAdminListItem('agents', agent.id)} className="absolute top-4 right-4 text-slate-500 hover:text-red-400 transition-colors"><Trash2 className="w-5 h-5" /></button>
                           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
@@ -3882,16 +3888,16 @@ export default function App() {
                     <div className="flex gap-4">
                       <div className="flex-1">
                         <label className="block text-sm text-slate-400 mb-1">שעות שמש בשנה (לחישוב הכנסה)</label>
-                        <input type="number" name="productionHours" value={adminPrices.productionHours} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" />
+                        <input type="number" name="productionHours" value={adminDraft.productionHours} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" />
                       </div>
                       <div className="flex-1">
                         <label className="block text-sm text-slate-400 mb-1">שער דולר (₪)</label>
-                        <input type="number" step="0.01" name="usdExchangeRate" value={adminPrices.usdExchangeRate} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" />
+                        <input type="number" step="0.01" name="usdExchangeRate" value={adminDraft.usdExchangeRate} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" />
                       </div>
                     </div>
                     <p className="text-sm text-slate-400">הוסיפו דגמי פאנלים — לכל דגם מחיר, לוגו ודאטהשיט נפרדים (כמו ממירים).</p>
                     <div className="space-y-3">
-                      {(adminPrices.panels || []).map((panel) => (
+                      {(adminDraft.panels || []).map((panel) => (
                         <div key={panel.id} className="p-3 bg-black/20 border border-white/8 rounded-xl space-y-3">
                           <div className="flex items-center gap-2">
                             <input
@@ -3984,17 +3990,17 @@ export default function App() {
                 </button>
                 {openAdminSection === 'construction' && (
                   <div className="p-6 pt-2 border-t border-white/8 space-y-3">
-                    <div className="flex items-center gap-3"><span className="text-sm text-slate-300 w-1/2">גג בטון (₪ ל-kWp)</span><input type="number" name="constructionConcretePerKw" value={adminPrices.constructionConcretePerKw} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                    <div className="flex items-center gap-3"><span className="text-sm text-slate-300 w-1/2">גג אחר (₪ ל-kWp)</span><input type="number" name="constructionOtherPerKw" value={adminPrices.constructionOtherPerKw} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                    <div className="flex items-center gap-3"><span className="text-sm text-slate-300 w-1/2">גג בטון (₪ ל-kWp)</span><input type="number" name="constructionConcretePerKw" value={adminDraft.constructionConcretePerKw} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                    <div className="flex items-center gap-3"><span className="text-sm text-slate-300 w-1/2">גג אחר (₪ ל-kWp)</span><input type="number" name="constructionOtherPerKw" value={adminDraft.constructionOtherPerKw} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     <AdminLogoRow
                       label="לוגו קונסטרוקציה להצעת מחיר"
-                      logo={adminPrices.constructionLogo}
+                      logo={adminDraft.constructionLogo}
                       onFile={attachConstructionLogoFile}
                       onClear={() => setAdminPrices((prev) => ({ ...prev, constructionLogo: null }))}
                     />
                     <AdminDatasheetRow
                       label="דאטהשיט / מסמך קונסטרוקציה"
-                      datasheet={adminPrices.constructionDatasheet}
+                      datasheet={adminDraft.constructionDatasheet}
                       onFile={attachConstructionDatasheetFile}
                       onClear={() => setAdminPrices((prev) => ({ ...prev, constructionDatasheet: null }))}
                     />
@@ -4011,10 +4017,10 @@ export default function App() {
                 </button>
                 {openAdminSection === 'optimizers' && (
                   <div className="p-6 pt-2 border-t border-white/8 space-y-4">
-                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">SolarEdge 1:1 (₪)</span><input type="number" name="se1to1" value={adminPrices.optimizerPrices.se1to1} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">SolarEdge 1:1 (₪)</span><input type="number" name="se1to1" value={adminDraft.optimizerPrices.se1to1} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     <AdminLogoRow
                       label="לוגו SolarEdge 1:1 להצעה (אופציונלי — דורס את ברירת המחדל)"
-                      logo={adminPrices.optimizerLogos?.se1to1}
+                      logo={adminDraft.optimizerLogos?.se1to1}
                       onFile={(f) => attachOptimizerLogoFile('se1to1', f)}
                       onClear={() =>
                         setAdminPrices((prev) => ({
@@ -4025,14 +4031,14 @@ export default function App() {
                     />
                     <AdminDatasheetRow
                       label="דאטהשיט לאופטימייזר SolarEdge 1:1"
-                      datasheet={adminPrices.optimizerDatasheets?.se1to1}
+                      datasheet={adminDraft.optimizerDatasheets?.se1to1}
                       onFile={(f) => attachOptimizerDatasheetFile('se1to1', f)}
                       onClear={() => setAdminPrices(prev => ({ ...prev, optimizerDatasheets: { ...prev.optimizerDatasheets, se1to1: null } }))}
                     />
-                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">SolarEdge 1:2 (₪)</span><input type="number" name="se1to2" value={adminPrices.optimizerPrices.se1to2} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">SolarEdge 1:2 (₪)</span><input type="number" name="se1to2" value={adminDraft.optimizerPrices.se1to2} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     <AdminLogoRow
                       label="לוגו SolarEdge 1:2 להצעה"
-                      logo={adminPrices.optimizerLogos?.se1to2}
+                      logo={adminDraft.optimizerLogos?.se1to2}
                       onFile={(f) => attachOptimizerLogoFile('se1to2', f)}
                       onClear={() =>
                         setAdminPrices((prev) => ({
@@ -4043,14 +4049,14 @@ export default function App() {
                     />
                     <AdminDatasheetRow
                       label="דאטהשיט לאופטימייזר SolarEdge 1:2"
-                      datasheet={adminPrices.optimizerDatasheets?.se1to2}
+                      datasheet={adminDraft.optimizerDatasheets?.se1to2}
                       onFile={(f) => attachOptimizerDatasheetFile('se1to2', f)}
                       onClear={() => setAdminPrices(prev => ({ ...prev, optimizerDatasheets: { ...prev.optimizerDatasheets, se1to2: null } }))}
                     />
-                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">טייגו (Tigo) (₪)</span><input type="number" name="tigo" value={adminPrices.optimizerPrices.tigo} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">טייגו (Tigo) (₪)</span><input type="number" name="tigo" value={adminDraft.optimizerPrices.tigo} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     <AdminLogoRow
                       label="לוגו Tigo להצעה"
-                      logo={adminPrices.optimizerLogos?.tigo}
+                      logo={adminDraft.optimizerLogos?.tigo}
                       onFile={(f) => attachOptimizerLogoFile('tigo', f)}
                       onClear={() =>
                         setAdminPrices((prev) => ({
@@ -4061,14 +4067,14 @@ export default function App() {
                     />
                     <AdminDatasheetRow
                       label="דאטהשיט לאופטימייזר Tigo"
-                      datasheet={adminPrices.optimizerDatasheets?.tigo}
+                      datasheet={adminDraft.optimizerDatasheets?.tigo}
                       onFile={(f) => attachOptimizerDatasheetFile('tigo', f)}
                       onClear={() => setAdminPrices(prev => ({ ...prev, optimizerDatasheets: { ...prev.optimizerDatasheets, tigo: null } }))}
                     />
-                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">Sungrow (₪)</span><input type="number" name="sungrow" value={adminPrices.optimizerPrices.sungrow} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                    <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-slate-300 w-full shrink-0 sm:w-[42%]">Sungrow (₪)</span><input type="number" name="sungrow" value={adminDraft.optimizerPrices.sungrow} onChange={handleOptimizerPriceChange} className="min-w-[8rem] flex-1 bg-white/5 border border-white/10 rounded-xl p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     <AdminLogoRow
                       label="לוגו Sungrow להצעה"
-                      logo={adminPrices.optimizerLogos?.sungrow}
+                      logo={adminDraft.optimizerLogos?.sungrow}
                       onFile={(f) => attachOptimizerLogoFile('sungrow', f)}
                       onClear={() =>
                         setAdminPrices((prev) => ({
@@ -4079,7 +4085,7 @@ export default function App() {
                     />
                     <AdminDatasheetRow
                       label="דאטהשיט לאופטימייזר Sungrow"
-                      datasheet={adminPrices.optimizerDatasheets?.sungrow}
+                      datasheet={adminDraft.optimizerDatasheets?.sungrow}
                       onFile={(f) => attachOptimizerDatasheetFile('sungrow', f)}
                       onClear={() => setAdminPrices(prev => ({ ...prev, optimizerDatasheets: { ...prev.optimizerDatasheets, sungrow: null } }))}
                     />
@@ -4099,7 +4105,7 @@ export default function App() {
                     <div>
                       <h4 className="text-blue-300 font-bold mb-3 border-b border-white/10 pb-2">ממירי אונגריד (On-Grid)</h4>
                       <div className="space-y-3">
-                        {adminPrices.inverters.map(inv => (
+                        {adminDraft.inverters.map(inv => (
                           <div key={inv.id} className="p-3 bg-black/20 border border-white/8 rounded-xl space-y-3">
                             <div className="flex items-center gap-2">
                               <input type="text" value={inv.name} onChange={(e) => updateAdminListItem('inverters', inv.id, 'name', e.target.value)} className="flex-1 bg-transparent border-b border-white/15 p-1 text-white outline-none focus:border-blue-400 transition-all" placeholder="שם הממיר" />
@@ -4152,7 +4158,7 @@ export default function App() {
                     <div>
                       <h4 className="text-blue-300 font-bold mb-3 border-b border-white/10 pb-2">ממירים היברידיים (Hybrid)</h4>
                       <div className="space-y-3">
-                        {adminPrices.invertersHybrid.map(inv => (
+                        {adminDraft.invertersHybrid.map(inv => (
                           <div key={inv.id} className="p-3 bg-black/20 border border-white/8 rounded-xl space-y-3">
                             <div className="flex items-center gap-2">
                               <input type="text" value={inv.name} onChange={(e) => updateAdminListItem('invertersHybrid', inv.id, 'name', e.target.value)} className="flex-1 bg-transparent border-b border-white/15 p-1 text-white outline-none focus:border-blue-400 transition-all" placeholder="שם הממיר" />
@@ -4215,7 +4221,7 @@ export default function App() {
                 </button>
                 {openAdminSection === 'batteries' && (
                   <div className="p-6 pt-2 border-t border-white/8 space-y-3">
-                     {adminPrices.batteries.map(bat => (
+                     {adminDraft.batteries.map(bat => (
                         <div key={bat.id} className="space-y-2 p-3 bg-black/20 border border-white/8 rounded-xl">
                           <div className="flex items-center gap-2">
                             <input type="text" value={bat.name} onChange={(e) => updateAdminListItem('batteries', bat.id, 'name', e.target.value)} className="flex-1 bg-transparent text-white outline-none focus:border-blue-400 transition-all" />
@@ -4256,7 +4262,7 @@ export default function App() {
                 </button>
                 {openAdminSection === 'storageElectricalBoards' && (
                   <div className="p-6 pt-2 border-t border-white/8 space-y-3">
-                    {(adminPrices.storageElectricalBoards || []).map((board) => (
+                    {(adminDraft.storageElectricalBoards || []).map((board) => (
                       <div key={board.id} className="space-y-3 p-3 bg-black/20 border border-white/8 rounded-xl">
                         <div className="flex items-center gap-2">
                           <input
@@ -4301,47 +4307,47 @@ export default function App() {
                 {openAdminSection === 'labor' && (
                   <div className="p-6 pt-2 border-t border-white/8 space-y-6">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div><label className="block text-sm text-slate-400 mb-1">הובלה למערכת BT (פיקס) - ₪</label><input type="number" name="logisticsCost" value={adminPrices.logisticsCost} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-slate-400 mb-1">הובלה למערכת מסחרית (פיקס) - ₪</label><input type="number" name="logisticsCostCommercial" value={adminPrices.logisticsCostCommercial ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-slate-400 mb-1">מהנדס קונסטרוקטור (פיקס) - ₪</label><input type="number" name="constructorEngineer" value={adminPrices.constructorEngineer} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div className="md:col-span-2"><label className="block text-sm text-blue-300 font-medium mb-1">תוספת התקנה למערכת היברידית</label><input type="number" name="hybridBatteryInstallCost" value={adminPrices.hybridBatteryInstallCost} onChange={handleAdminChange} className="w-full bg-blue-500/5 border border-blue-500/20 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">הובלה למערכת BT (פיקס) - ₪</label><input type="number" name="logisticsCost" value={adminDraft.logisticsCost} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">הובלה למערכת מסחרית (פיקס) - ₪</label><input type="number" name="logisticsCostCommercial" value={adminDraft.logisticsCostCommercial ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">מהנדס קונסטרוקטור (פיקס) - ₪</label><input type="number" name="constructorEngineer" value={adminDraft.constructorEngineer} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div className="md:col-span-2"><label className="block text-sm text-blue-300 font-medium mb-1">תוספת התקנה למערכת היברידית</label><input type="number" name="hybridBatteryInstallCost" value={adminDraft.hybridBatteryInstallCost} onChange={handleAdminChange} className="w-full bg-blue-500/5 border border-blue-500/20 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-white/8 pt-4">
                        <h4 className="md:col-span-2 text-sm font-medium text-blue-300">עבודת התקנה (לפי סוג מערכת) — ₪ לכל kWp</h4>
                        <div className="space-y-3 bg-black/20 p-4 rounded-xl border border-white/8">
                           <p className="text-xs text-slate-500 font-bold mb-2">מערכת ביתית:</p>
-                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">עבודת התקנה (₪ לכל kWp)</span><input type="number" name="laborPerKwResidential" value={adminPrices.laborPerKwResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">עבודת התקנה (₪ לכל kWp)</span><input type="number" name="laborPerKwResidential" value={adminDraft.laborPerKwResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                        </div>
                        <div className="space-y-3 bg-black/20 p-4 rounded-xl border border-white/8">
                           <p className="text-xs text-slate-500 font-bold mb-2">מערכת מסחרית:</p>
-                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">עבודת התקנה (₪ לכל kWp)</span><input type="number" name="laborPerKwCommercial" value={adminPrices.laborPerKwCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">עבודת התקנה (₪ לכל kWp)</span><input type="number" name="laborPerKwCommercial" value={adminDraft.laborPerKwCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                        </div>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-white/8 pt-4">
                        <h4 className="md:col-span-2 text-sm font-medium text-blue-300">בדיקות וחשמלאי (לפי סוג מערכת)</h4>
                        <div className="space-y-3 bg-black/20 p-4 rounded-xl border border-white/8">
                           <p className="text-xs text-slate-500 font-bold mb-2">מערכת ביתית:</p>
-                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">בדיקה פרטית (₪)</span><input type="number" name="privateCheckResidential" value={adminPrices.privateCheckResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">חשמלאי (₪)</span><input type="number" name="electricianResidential" value={adminPrices.electricianResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">בדיקה פרטית (₪)</span><input type="number" name="privateCheckResidential" value={adminDraft.privateCheckResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">חשמלאי (₪)</span><input type="number" name="electricianResidential" value={adminDraft.electricianResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                        </div>
                        <div className="space-y-3 bg-black/20 p-4 rounded-xl border border-white/8">
                           <p className="text-xs text-slate-500 font-bold mb-2">מערכת מסחרית:</p>
-                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">בדיקה פרטית (₪)</span><input type="number" name="privateCheckCommercial" value={adminPrices.privateCheckCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">חשמלאי (₪)</span><input type="number" name="electricianCommercial" value={adminPrices.electricianCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">בדיקה פרטית (₪)</span><input type="number" name="privateCheckCommercial" value={adminDraft.privateCheckCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                          <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">חשמלאי (₪)</span><input type="number" name="electricianCommercial" value={adminDraft.electricianCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                        </div>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-white/8 pt-4">
                        <h4 className="md:col-span-2 text-sm font-medium text-blue-300">אביזרים וכבלים (₪)</h4>
-                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">כבל AC (ביתי On-Grid)</span><input type="number" name="acCableOnGridResidential" value={adminPrices.acCableOnGridResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">כבל AC (ביתי היברידי)</span><input type="number" name="acCableHybridResidential" value={adminPrices.acCableHybridResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">כבל AC (מסחרי)</span><input type="number" name="acCableCommercial" value={adminPrices.acCableCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">אנטנה לממיר</span><input type="number" name="antennaCost" value={adminPrices.antennaCost} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">לחצן חירום / קו תקשורת</span><input type="number" name="communicationLine" value={adminPrices.communicationLine} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">כבל AC (ביתי On-Grid)</span><input type="number" name="acCableOnGridResidential" value={adminDraft.acCableOnGridResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">כבל AC (ביתי היברידי)</span><input type="number" name="acCableHybridResidential" value={adminDraft.acCableHybridResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">כבל AC (מסחרי)</span><input type="number" name="acCableCommercial" value={adminDraft.acCableCommercial} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">אנטנה לממיר</span><input type="number" name="antennaCost" value={adminDraft.antennaCost} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">לחצן חירום / קו תקשורת</span><input type="number" name="communicationLine" value={adminDraft.communicationLine} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-white/8 pt-4">
                        <h4 className="md:col-span-2 text-sm font-medium text-blue-300">קופסאות ולוחות חשמל (₪)</h4>
-                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">מערכת ביתית (פיקס)</span><input type="number" name="electricalBoxResidential" value={adminPrices.electricalBoxResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">מערכת מסחרית (לכל kWp)</span><input type="number" name="electricalBoxCommercialPerKw" value={adminPrices.electricalBoxCommercialPerKw} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">מערכת ביתית (פיקס)</span><input type="number" name="electricalBoxResidential" value={adminDraft.electricalBoxResidential} onChange={handleAdminChange} className="w-1/2 bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                       <div className="flex items-center gap-3"><span className="text-sm text-slate-400 w-1/2">מערכת מסחרית (לכל kWp)</span><input type="number" name="electricalBoxCommercialPerKw" value={adminDraft.electricalBoxCommercialPerKw} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     </div>
                   </div>
                 )}
@@ -4357,25 +4363,25 @@ export default function App() {
                 {openAdminSection === 'profit' && (
                   <div className="p-6 pt-2 border-t border-white/8 space-y-4">
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div><label className="block text-sm text-slate-400 mb-1">מערכת שטיפה (פיקס) - ₪</label><input type="number" name="washingSystemBase" value={adminPrices.washingSystemBase} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-slate-400 mb-1">אגרות ורישוי (פיקס) - ₪</label><input type="number" name="feesCost" value={adminPrices.feesCost} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">מערכת שטיפה (פיקס) - ₪</label><input type="number" name="washingSystemBase" value={adminDraft.washingSystemBase} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">אגרות ורישוי (פיקס) - ₪</label><input type="number" name="feesCost" value={adminDraft.feesCost} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                       <div>
                         <label className="block text-sm text-blue-300 font-medium mb-1">מע"מ (%)</label>
                         <div className="flex items-center gap-2">
-                          <input type="number" name="vatRate" value={adminPrices.vatRate} onChange={handleAdminChange} className="w-full bg-blue-500/10 border border-blue-500/25 rounded-xl p-3 text-blue-300 font-bold outline-none focus:border-blue-500/60 transition-all" />
+                          <input type="number" name="vatRate" value={adminDraft.vatRate} onChange={handleAdminChange} className="w-full bg-blue-500/10 border border-blue-500/25 rounded-xl p-3 text-blue-300 font-bold outline-none focus:border-blue-500/60 transition-all" />
                           <span className="text-slate-400 font-bold">%</span>
                         </div>
                         <p className="text-xs text-slate-500 mt-1">כל מחירי העלות המוזנים במערכת הם לפני מע"מ.</p>
                       </div>
                     </div>
                     <div className="pt-4 border-t border-white/8 grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div><label className="block text-sm text-slate-400 mb-1">תוספת מונה ייצור (₪)</label><input type="number" name="productionMeterSurcharge" value={adminPrices.productionMeterSurcharge ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-slate-400 mb-1">פרמיה אורבנית (אגורות לקוט״ש)</label><input type="number" step="0.01" name="urbanPremiumAgorotPerKwh" value={adminPrices.urbanPremiumAgorotPerKwh ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-slate-400 mb-1">שנת סיום פרמיה אורבנית</label><input type="number" name="urbanPremiumValidUntilYear" value={adminPrices.urbanPremiumValidUntilYear ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">תוספת מונה ייצור (₪)</label><input type="number" name="productionMeterSurcharge" value={adminDraft.productionMeterSurcharge ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">פרמיה אורבנית (אגורות לקוט״ש)</label><input type="number" step="0.01" name="urbanPremiumAgorotPerKwh" value={adminDraft.urbanPremiumAgorotPerKwh ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">שנת סיום פרמיה אורבנית</label><input type="number" name="urbanPremiumValidUntilYear" value={adminDraft.urbanPremiumValidUntilYear ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     </div>
                     <div className="pt-4 border-t border-white/8 space-y-3">
                       <h4 className="text-sm font-medium text-blue-300">מדרגות תעריף חשמל</h4>
-                      {(adminPrices.tariffBands || []).map((band, index) => (
+                      {(adminDraft.tariffBands || []).map((band, index) => (
                         <div key={index} className="grid grid-cols-[1fr_1fr_auto] gap-3 items-end">
                           <label className="text-xs text-slate-400">עד kW (ריק במדרגה האחרונה)
                             <input type="number" value={band.upToKw ?? ''} onChange={(e) => handleTariffBandChange(index, 'upToKw', e.target.value)} className="mt-1 w-full bg-white/5 border border-white/10 rounded-lg p-2 text-white outline-none" />
@@ -4389,15 +4395,15 @@ export default function App() {
                       <button type="button" onClick={addTariffBand} className="rounded-lg border border-blue-500/30 px-3 py-2 text-blue-200">הוסף מדרגה</button>
                     </div>
                     <div className="pt-4 border-t border-white/8 grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div><label className="block text-sm text-blue-300 font-medium mb-1">רווח למערכת ביתית (₪ - פיקס)</label><input type="number" name="profitResidentialFixed" value={adminPrices.profitResidentialFixed} onChange={handleAdminChange} className="w-full bg-blue-500/5 border border-blue-500/20 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-blue-300 font-medium mb-1">רווח למערכת מסחרית (₪ לכל kWp)</label><input type="number" name="profitCommercialPerKw" value={adminPrices.profitCommercialPerKw} onChange={handleAdminChange} className="w-full bg-blue-500/5 border border-blue-500/20 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-blue-300 font-medium mb-1">רווח למערכת ביתית (₪ - פיקס)</label><input type="number" name="profitResidentialFixed" value={adminDraft.profitResidentialFixed} onChange={handleAdminChange} className="w-full bg-blue-500/5 border border-blue-500/20 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-blue-300 font-medium mb-1">רווח למערכת מסחרית (₪ לכל kWp)</label><input type="number" name="profitCommercialPerKw" value={adminDraft.profitCommercialPerKw} onChange={handleAdminChange} className="w-full bg-blue-500/5 border border-blue-500/20 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     </div>
                     {/* סימולציית הלוואות וטלפון חברה */}
                     <div className="pt-4 border-t border-white/8 grid grid-cols-1 md:grid-cols-3 gap-4">
                       <h4 className="md:col-span-3 text-sm font-medium text-blue-300 mb-1">מימון וטלפון ראשי של החברה</h4>
-                      <div><label className="block text-sm text-slate-400 mb-1">ריבית פריים (%)</label><input type="number" step="0.1" name="primeRate" value={adminPrices.primeRate} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-slate-400 mb-1">מרווח בנקאי (%)</label><input type="number" step="0.1" name="loanMargin" value={adminPrices.loanMargin} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
-                      <div><label className="block text-sm text-slate-400 mb-1">טלפון ראשי לווטסאפ</label><input type="text" name="companyPhone" value={adminPrices.companyPhone} onChange={handleAdminChange} placeholder="04-611-61-33" className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" dir="ltr" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">ריבית פריים (%)</label><input type="number" step="0.1" name="primeRate" value={adminDraft.primeRate} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">מרווח בנקאי (%)</label><input type="number" step="0.1" name="loanMargin" value={adminDraft.loanMargin} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div><label className="block text-sm text-slate-400 mb-1">טלפון ראשי לווטסאפ</label><input type="text" name="companyPhone" value={adminDraft.companyPhone} onChange={handleAdminChange} placeholder="04-611-61-33" className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" dir="ltr" /></div>
                     </div>
                   </div>
                 )}

@@ -1,7 +1,4 @@
--- Run in Supabase: SQL Editor -> New query -> Paste -> Run
--- WARNING: anon can read/write this row. Anyone with your anon key (exposed in the browser bundle)
--- can change prices. For stricter security later: use Supabase Auth or Edge Functions + service_role.
-
+-- Apply price_password.sql to enable guarded settings saves.
 create table if not exists public.admin_settings (
   id int primary key default 1,
   payload jsonb not null default '{}'::jsonb,
@@ -24,13 +21,5 @@ create policy "admin_settings_select_anon"
   to anon, authenticated
   using (true);
 
-create policy "admin_settings_insert_anon"
-  on public.admin_settings for insert
-  to anon, authenticated
-  with check (true);
-
-create policy "admin_settings_update_anon"
-  on public.admin_settings for update
-  to anon, authenticated
-  using (true)
-  with check (true);
+revoke all on public.admin_settings from public, anon, authenticated;
+grant select on public.admin_settings to anon, authenticated;

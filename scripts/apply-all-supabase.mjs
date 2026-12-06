@@ -69,6 +69,7 @@ const SQL_FILES = [
   'admin_assets_storage.sql',
   'urban_premium_cities.sql',
   'remove_admin_settings_history.sql',
+  'price_password.sql',
 ];
 
 function runViaSupabaseCli(file) {
