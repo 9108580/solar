@@ -17,6 +17,8 @@ import {
   requiredNumberSetting,
   requiredProductNumber,
   validatePricingSettings,
+  canOfferPigeonProtection,
+  hasPigeonProtection,
   validateQuoteForSave,
 } from './pricingSettings';
 import {
@@ -902,6 +904,12 @@ function QuotePricingSummary({ quote, adminPrices, companyPaysFees }) {
             <span className="shrink-0 font-bold text-green-300 print:text-green-700">במתנה</span>
           </div>
         )}
+        {hasPigeonProtection(quote) && (
+          <div className="mb-2 flex justify-between border-b border-slate-600 pb-2 print:border-blue-200">
+            <span>הגנה נגד יונים</span>
+            <span className="font-semibold">כלולה במחיר</span>
+          </div>
+        )}
         {companyPaysFees && (
           <div className="mb-2 flex justify-between border-b border-slate-600 pb-2 print:border-blue-200">
             <span className="font-semibold text-green-400 print:text-green-700">אגרות חח״י ורשויות</span>
@@ -991,6 +999,7 @@ function QuotePriceConfirmPanel({
         { label: 'לוחות חשמל', value: b.electricalBoxes },
         { label: 'אביזרים', value: b.accessories },
         { label: 'שטיפה', value: b.washing },
+        { label: 'הגנה נגד יונים', value: b.pigeonProtection },
         { label: 'אגרות', value: b.fees },
         { label: 'מונה ייצור', value: b.productionMeter },
       ].filter((row) => row.value > 0)
@@ -1911,6 +1920,8 @@ function migrateLegacyStorageKey(nextKey, legacyKey) {
 }
 
 const EMPTY_ADMIN_SETTINGS = {
+  // Existing price lists predate this option. A saved price (including zero) takes precedence.
+  pigeonProtectionCost: 3000,
   panels: [],
   inverters: [],
   invertersHybrid: [],
@@ -2229,6 +2240,7 @@ export default function App() {
     tigoQuantity: 0,
     sungrowQuantity: 0,
     includesWashing: false,
+    includesPigeonProtection: false,
     showLoanSimulation: true,
     showLimitedOffer: false,
     feesPayer: 'client', 
@@ -2919,6 +2931,7 @@ export default function App() {
     
     setQuoteForm(prev => {
       const newState = { ...prev, [name]: val };
+      if (!canOfferPigeonProtection(newState.roofType)) newState.includesPigeonProtection = false;
       if (['panelsSouth', 'panelsEastWest', 'panelsNorth'].includes(name)) {
         newState.optimizerAcknowledge = false;
       }
@@ -3343,6 +3356,7 @@ export default function App() {
       systemSizeKw: formatDcKwForInput(sizeKw) || effectiveQuoteForm.systemSizeKw,
       systemSizeAcKw: Number(acKw).toFixed(2),
       includesOptimizers: effectiveIncludesOptimizers,
+      includesPigeonProtection: pricing.system.includesPigeonProtection,
       calculatedNumPanels: numPanels,
       panelPowerWatts: primaryPanelPower,
       panelDetailsList,
@@ -4421,6 +4435,10 @@ export default function App() {
                   <div className="p-6 pt-2 border-t border-white/8 space-y-4">
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div><label className="block text-sm text-slate-400 mb-1">מערכת שטיפה (פיקס) - ₪</label><input type="number" name="washingSystemBase" value={adminDraft.washingSystemBase} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
+                      <div>
+                        <label htmlFor="pigeonProtectionCost" className="block text-sm text-slate-400 mb-1">הגנה נגד יונים (מחיר קבוע לפני מע״מ) - ₪</label>
+                        <input id="pigeonProtectionCost" type="number" min="0" step="0.01" name="pigeonProtectionCost" value={adminDraft.pigeonProtectionCost} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" />
+                      </div>
                       <div><label className="block text-sm text-slate-400 mb-1">אגרות ורישוי (פיקס) - ₪</label><input type="number" name="feesCost" value={adminDraft.feesCost} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                       <div>
                         <label className="block text-sm text-blue-300 font-medium mb-1">מע"מ (%)</label>
@@ -4852,6 +4870,12 @@ export default function App() {
                           </p>
                         )}
                       </div>
+                      {canOfferPigeonProtection(quoteForm.roofType) && (
+                        <label className="flex items-center gap-3 p-4 bg-black/15 border border-white/8 rounded-2xl cursor-pointer hover:bg-white/5 transition-colors">
+                          <input type="checkbox" name="includesPigeonProtection" checked={quoteForm.includesPigeonProtection} onChange={handleFormChange} className="w-5 h-5 accent-blue-500 rounded shrink-0" />
+                          <span className="block text-white font-semibold">הגנה נגד יונים</span>
+                        </label>
+                      )}
                       <label className="flex items-center gap-3 p-4 bg-black/15 border border-white/8 rounded-2xl cursor-pointer hover:bg-white/5 transition-colors">
                         <input type="checkbox" name="showLoanSimulation" checked={quoteForm.showLoanSimulation} onChange={handleFormChange} className="w-5 h-5 accent-blue-500 rounded" />
                         <span className="block text-white font-semibold">הצג טבלת סימולציית מימון (100% הלוואה בנקאית)</span>
@@ -5811,6 +5835,12 @@ export default function App() {
                              )}
                            </div>
                          )}
+                         {hasPigeonProtection(generatedQuote) && (
+                           <div className="flex items-start gap-3">
+                             <CheckCircle className="mt-0.5 h-5 w-5 shrink-0 text-green-500" />
+                             <p className="text-slate-700"><strong>הגנה נגד יונים</strong> למניעת כניסת יונים מתחת לפאנלים.</p>
+                           </div>
+                         )}
                          {generatedQuote.includesWashing && (
                            <div className="flex items-start gap-3">
                              <CheckCircle className="mt-0.5 h-5 w-5 shrink-0 text-green-500" />
@@ -6106,6 +6136,18 @@ export default function App() {
                   </div>
                 </footer>
 
+                {hasPigeonProtection(generatedQuote) && (
+                  <section aria-label="הגנה נגד יונים" className="quote-pigeon-page bg-white">
+                    <img
+                      src={`${process.env.PUBLIC_URL}/equipment/pigeon-protection.jpg`}
+                      alt="הגנה מפני יונים למערכות סולאריות — הדמיה של מחסום היקפי המונע כניסת יונים מתחת לפאנלים בגג רעפים"
+                      width="1122"
+                      height="1402"
+                      className="mx-auto block h-auto w-full max-w-4xl"
+                    />
+                  </section>
+                )}
+
                 {/* Floating Action Button (WhatsApp) */}
                 <div className="fixed bottom-8 left-8 z-50 print:hidden">
                   <a 
@@ -6150,6 +6192,9 @@ export default function App() {
                     <p>אביזרים: <span className="text-white font-bold">₪{Math.round(generatedQuote.breakdown.accessories)}</span></p>
                     <p>אופטימייזרים: <span className="text-white font-bold">₪{Math.round(generatedQuote.breakdown.optimizers)}</span></p>
                     <p>אגרות/שטיפה: <span className="text-white font-bold">₪{Math.round(generatedQuote.breakdown.washing + generatedQuote.breakdown.fees)}</span></p>
+                    {hasPigeonProtection(generatedQuote) && (
+                      <p>הגנה נגד יונים: <span className="text-white font-bold">₪{Math.round(generatedQuote.breakdown.pigeonProtection)}</span></p>
+                    )}
                     {(Number(generatedQuote.breakdown.productionMeter) || 0) > 0 && (
                       <p>מונה ייצור: <span className="text-white font-bold">₪{Math.round(generatedQuote.breakdown.productionMeter)}</span></p>
                     )}

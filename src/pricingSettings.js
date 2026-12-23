@@ -23,6 +23,7 @@ export const REQUIRED_PRICING_SETTINGS = [
   'electricalBoxResidential',
   'electricalBoxCommercialPerKw',
   'washingSystemBase',
+  'pigeonProtectionCost',
   'feesCost',
   'profitResidentialFixed',
   'profitCommercialPerKw',
@@ -34,6 +35,10 @@ export const REQUIRED_PRICING_SETTINGS = [
   'urbanPremiumAgorotPerKwh',
   'urbanPremiumValidUntilYear',
 ];
+
+export const canOfferPigeonProtection = (roofType) => roofType === 'other';
+export const hasPigeonProtection = (quote) =>
+  canOfferPigeonProtection(quote?.roofType) && quote.includesPigeonProtection === true;
 
 function rawSetting(settings, key) {
   if (!settings || !Object.prototype.hasOwnProperty.call(settings, key)) {
@@ -176,6 +181,16 @@ export function validateQuoteForSave(quote, settings, expectedBreakdown = null) 
   const breakdown = quote.breakdown;
   if (!breakdown || typeof breakdown !== 'object') throw new Error('Quote has no pricing breakdown');
   const componentKeys = ['panels', 'construction', 'inverter', 'batteries', 'optimizers', 'logistics', 'labor', 'engineering', 'electricianAndChecks', 'electricalBoxes', 'accessories', 'washing', 'fees', 'productionMeter'];
+  if (quote.includesPigeonProtection && !hasPigeonProtection(quote)) {
+    throw new Error('Pigeon protection is incompatible with this roof');
+  }
+  if (breakdown.pigeonProtection !== undefined || hasPigeonProtection(quote) || expectedBreakdown?.pigeonProtection > 0) {
+    const cost = hasPigeonProtection(quote) ? requiredNumberSetting(settings, 'pigeonProtectionCost') : 0;
+    if (!closeEnough(requiredNumberSetting(breakdown, 'pigeonProtection'), cost)) {
+      throw new Error('Pigeon protection cost conflicts with current selection or settings');
+    }
+    componentKeys.push('pigeonProtection');
+  }
   if (breakdown.storageElectricalBoards !== undefined || expectedBreakdown?.storageElectricalBoards > 0) {
     componentKeys.push('storageElectricalBoards');
   }

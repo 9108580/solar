@@ -23,6 +23,7 @@ const settings = () => ({
   communicationLine: 0,
   electricalBoxResidential: 0,
   electricalBoxCommercialPerKw: 0,
+  pigeonProtectionCost: 3000,
   washingSystemBase: 0,
   feesCost: 0,
   profitResidentialFixed: 21000,
@@ -57,6 +58,30 @@ const form = (quantity, systemType = 'residential') => ({
   feesPayer: 'client',
   tigoQuantity: 0,
   sungrowQuantity: 0,
+});
+
+describe('pigeon protection', () => {
+  test.each([3000, 4250, 0])('charges a fixed %s exactly once, independently of washing', (price) => {
+    const current = { ...settings(), pigeonProtectionCost: price, washingSystemBase: 1200 };
+    const input = { ...form(35), roofType: 'other', includesWashing: true };
+    const baseline = calculateCanonicalPricing(input, current);
+    const result = calculateCanonicalPricing({ ...input, includesPigeonProtection: true }, current);
+    expect(result.breakdown.washing).toBe(1200);
+    expect(result.breakdown.pigeonProtection).toBe(price);
+    expect(result.breakdown.finalPrice - baseline.breakdown.finalPrice).toBeCloseTo(price);
+    const quote = { ...result.system, breakdown: result.breakdown };
+    expect(validateQuoteForSave(quote, current, result.breakdown)).toBe(true);
+    expect(() => validateQuoteForSave(quote, { ...current, pigeonProtectionCost: price + 1 })).toThrow(/protection/);
+    expect(() => validateQuoteForSave({ ...quote, roofType: 'concrete' }, current)).toThrow(/roof/);
+  });
+
+  test.each(['concrete', '', undefined, 'unknown'])('ignores stale selection for roof %s', (roofType) => {
+    const input = { ...form(80, 'commercial'), roofType };
+    const plain = calculateCanonicalPricing(input, settings());
+    const result = calculateCanonicalPricing({ ...input, includesPigeonProtection: true }, settings());
+    expect(result.system.includesPigeonProtection).toBe(false);
+    expect(result.breakdown).toEqual(plain.breakdown);
+  });
 });
 
 describe('canonical pricing engine', () => {

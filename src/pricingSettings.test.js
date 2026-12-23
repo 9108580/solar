@@ -32,6 +32,7 @@ const completeSettings = () => ({
   communicationLine: 100,
   electricalBoxResidential: 870,
   electricalBoxCommercialPerKw: 270,
+  pigeonProtectionCost: 3000,
   washingSystemBase: 4500,
   feesCost: 3000,
   profitResidentialFixed: 21000,

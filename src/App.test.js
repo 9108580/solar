@@ -43,3 +43,30 @@ test('DC input accepts panel-derived decimal power without a step mismatch', () 
   fireEvent.change(dc, { target: { value: '' } });
   expect(dc.checkValidity()).toBe(false);
 });
+
+test('changing back to concrete clears protection without changing other options', () => {
+  const { container } = render(<MemoryRouter><App /></MemoryRouter>);
+  fireEvent.change(container.querySelector('input'), { target: { value: 'coca777' } });
+  fireEvent.click(screen.getByRole('button', { name: /היכנס למערכת/ }));
+  const roof = container.querySelector('select[name="roofType"]');
+  const washing = container.querySelector('input[name="includesWashing"]');
+  const protection = () => screen.queryByLabelText('הגנה נגד יונים');
+  expect(roof.value).toBe('concrete');
+  expect(protection()).toBeNull();
+  fireEvent.change(roof, { target: { value: 'other' } });
+  expect(protection()).not.toBeChecked();
+  fireEvent.click(protection());
+  fireEvent.click(washing);
+  expect(protection()).toBeChecked();
+  fireEvent.change(roof, { target: { value: 'concrete' } });
+  expect(protection()).toBeNull();
+  fireEvent.change(roof, { target: { value: 'other' } });
+  expect(protection()).not.toBeChecked();
+  expect(washing).toBeChecked();
+});
+
+test('legacy price lists get the initial protection cost only when absent', () => {
+  expect(normalizeAdminSettings({}).pigeonProtectionCost).toBe(3000);
+  expect(normalizeAdminSettings({ pigeonProtectionCost: 0 }).pigeonProtectionCost).toBe(0);
+  expect(normalizeAdminSettings({ pigeonProtectionCost: 3120 }).pigeonProtectionCost).toBe(3120);
+});

@@ -104,3 +104,39 @@ test('opening the price list, signing in again and returning to a tab reload new
   expect(screen.getByRole('button',{name:/שמור לענן עכשיו/})).toBeDisabled();
   expect(rpc).not.toHaveBeenCalled();
 });
+test('the initial protection price is editable via the protected price save', async () => {
+  const payload = {
+    ...Object.fromEntries(REQUIRED_PRICING_SETTINGS.map(key => [key, 1])),
+    agents: [], panels: [{id:'p1', powerWatts:500, pricePerWattUsd:0.12}],
+    inverters:[{id:'i1',name:'Solis 15',cost:3400,capacityKw:15}],
+    optimizerPrices:{se1to1:0,se1to2:0,tigo:0,sungrow:0},
+    tariffBands:[{upToKw:null,agorotPerKwh:48}],
+  };
+  delete payload.pigeonProtectionCost;
+  let revision = 0;
+  const rpc = jest.fn(async (_, { changes, expected_revision, price_password }) => {
+    expect(expected_revision).toBe(revision);
+    if (!changes.agents && price_password !== 'test-only-price-password') {
+      return { data: { status: price_password ? 'wrong_password' : 'password_required' } };
+    }
+    return { data: { status:'saved', revision:++revision } };
+  });
+  const query = { select:()=>query, eq:()=>query, maybeSingle:async()=>({data:{payload,revision}}), order:async()=>({data:[]}) };
+  getSupabase.mockReturnValue({ from:()=>query,rpc });
+  const {container} = render(<MemoryRouter><App /></MemoryRouter>);
+  fireEvent.change(container.querySelector('input'), {target:{value:'coca777'}});
+  fireEvent.submit(container.querySelector('input').closest('form'));
+  fireEvent.click(await screen.findByRole('button',{name:/ניהול עלויות/}));
+  fireEvent.click(screen.getByRole('button',{name:/תוספות, רווחים ומס/}));
+  const price = screen.getByLabelText(/הגנה נגד יונים/);
+  expect(price).toHaveValue(3000);
+  fireEvent.change(price,{target:{value:'3750'}});
+  fireEvent.click(screen.getByRole('button',{name:/שמור לענן עכשיו/}));
+  await screen.findByRole('dialog');
+  expect(revision).toBe(0);
+  fireEvent.change(screen.getByLabelText('נדרשת סיסמה נוספת לשמירת שינוי במחיר',{selector:'input'}),
+    {target:{value:'test-only-price-password'}});
+  fireEvent.click(screen.getByRole('button',{name:'אישור ושמירה'}));
+  await waitFor(()=>expect(revision).toBe(1));
+  expect(rpc.mock.calls[1][1].changes).toEqual({pigeonProtectionCost:3750});
+});

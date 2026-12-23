@@ -4,6 +4,7 @@ import {
   requiredNumberSetting,
   requiredNestedNumberSetting,
   requiredProductNumber,
+  hasPigeonProtection,
   validatePricingSettings,
 } from './pricingSettings';
 import { assertProductInStock } from './productAvailability';
@@ -49,7 +50,7 @@ export function deriveCanonicalDc(form, settings) {
 export function calculateCanonicalPricing(form, settings, { acKw, hasSolarEdge = false, hasSungrow = false } = {}) {
   validatePricingSettings(settings);
   const dcKw = deriveCanonicalDc(form, settings);
-  const system = enforceSystemTypeForDc({ ...form, systemSizeKw: dcKw }, dcKw);
+  const system = enforceSystemTypeForDc({ ...form, systemSizeKw: dcKw, includesPigeonProtection: hasPigeonProtection(form) }, dcKw);
   const panels = selectedProducts(system.selectedPanels, settings.panels, 'panel', { required: true });
   const numPanels = panels.reduce((sum, row) => sum + row.quantity, 0);
   const panelsCost = panels.reduce((sum, { product, quantity }) =>
@@ -125,6 +126,7 @@ export function calculateCanonicalPricing(form, settings, { acKw, hasSolarEdge =
     electricalBoxes: residential ? setting('electricalBoxResidential') : dcKw * setting('electricalBoxCommercialPerKw'),
     accessories: cable + setting('antennaCost') + setting('communicationLine'),
     washing: system.includesWashing ? setting('washingSystemBase') : 0,
+    pigeonProtection: system.includesPigeonProtection ? setting('pigeonProtectionCost') : 0,
     fees: system.feesPayer === 'company' ? setting('feesCost') : 0,
     productionMeter: residential && system.residentialTrack === 'production_meter' ? setting('productionMeterSurcharge') : 0,
   };
