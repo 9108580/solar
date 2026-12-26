@@ -12,15 +12,13 @@
     "lucide-react": "^1.14.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.30.3",
-    "react-scripts": "5.0.1",
+    "react-router-dom": "7.18.8",
     "web-vitals": "^2.1.4"
   },
   "scripts": {
-    "start": "react-scripts start",
-    "build": "react-scripts build",
-    "test": "react-scripts test",
-    "eject": "react-scripts eject",
+    "start": "vite",
+    "build": "vite build",
+    "test": "jest",
     "pull:admin": "node scripts/pull-admin-settings.mjs",
     "sync:env:prod": "node scripts/sync-env-from-production-bundle.mjs",
     "db:apply:shared-quotes": "node scripts/apply-shared-quotes.mjs",
@@ -29,12 +27,6 @@
     "build:og-share": "node scripts/build-og-quote-share.mjs",
     "test:routing": "node --test scripts/routing-isolation.test.mjs",
     "test:routing:smoke": "node --test scripts/routing-smoke.mjs"
-  },
-  "eslintConfig": {
-    "extends": [
-      "react-app",
-      "react-app/jest"
-    ]
   },
   "browserslist": {
     "production": [
@@ -54,7 +46,53 @@
     "dotenv": "^17.4.2",
     "pg": "^8.20.0",
     "postcss": "^8.5.13",
-    "sharp": "^0.34.5",
-    "tailwindcss": "^3.4.19"
+    "sharp": "0.35.5",
+    "tailwindcss": "^3.4.19",
+    "vite": "^7.3.1",
+    "jest": "^30.3.0",
+    "babel-jest": "^30.3.0",
+    "@babel/core": "^7.29.0",
+    "@babel/preset-env": "^7.29.0",
+    "@babel/preset-react": "^7.28.0",
+    "@happy-dom/jest-environment": "21.0.4"
+  },
+  "overrides": {
+    "glob@>=9": "14.0.9",
+    "minimatch@>=7": "11.0.12"
+  },
+  "jest": {
+    "testEnvironment": "@happy-dom/jest-environment",
+    "roots": [
+      "<rootDir>/src"
+    ],
+    "setupFilesAfterEnv": [
+      "<rootDir>/src/setupTests.js"
+    ],
+    "moduleNameMapper": {
+      "\\.(css|svg|png|jpg)$": "<rootDir>/scripts/test-asset.cjs"
+    },
+    "transform": {
+      "^.+\\.jsx?$": [
+        "babel-jest",
+        {
+          "presets": [
+            [
+              "@babel/preset-env",
+              {
+                "targets": {
+                  "node": "current"
+                }
+              }
+            ],
+            [
+              "@babel/preset-react",
+              {
+                "runtime": "automatic"
+              }
+            ]
+          ]
+        }
+      ]
+    }
   }
 }
