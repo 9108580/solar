@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { annualTerms, createTariffPlan, israelDate, period, stale, termLabel, operatingDates } from './tariffPlan';
+import { OPERATION_DELAY_DAYS, estimatedStart, annualTerms, createTariffPlan, israelDate, period, stale, termLabel, operatingDates } from './tariffPlan';
 import { getSupabase } from './supabaseClient';
 import { prepareAdminPricesForCloud, publicAdminAssetUrl } from './adminCloudPayload';
 import {
@@ -2023,6 +2023,7 @@ export default function App() {
   const [today, setToday] = useState(() => israelDate());
   const currentDay = useCallback(() => israelDate(Date.now() + clockOffset.current), []);
   const released = period(today) !== 'legacy';
+  const forecastStart = released ? estimatedStart(today) : null;
   useEffect(() => {
     if (shareQuoteId) return;
     let closed = false;
@@ -2255,7 +2256,7 @@ export default function App() {
     /** ביתית בלבד: green = מסלול ירוק (AC≤15), production_meter = עם מונה ייצור */
     residentialTrack: 'green',
     clientName: '',
-    applicationDate: '', operationDate: '', priorAc: '',
+    priorAc: '',
     clientCity: '',
     systemSizeKw: '',
     systemSizeAcKw: '',
@@ -2509,7 +2510,7 @@ export default function App() {
   const handleCreateShareLink = useCallback(async () => {
     if (!generatedQuote) return;
     if (stale(generatedQuote.tariffPlan, currentDay())) {
-      setShareLinkFeedback({type:'error',text:'תקופת התעריף השתנתה. יש לחשב את ההצעה מחדש לפני שיתוף.'});
+      setShareLinkFeedback({type:'error',text:'תאריך החישוב השתנה. יש לחשב את ההצעה מחדש לפני שיתוף.'});
       return;
     }
     if (!supabase) {
@@ -3256,7 +3257,7 @@ export default function App() {
     const asOf = currentDay();
     let plan;
     try {
-      plan = createTariffPlan(effectiveQuoteForm, acKw, adminPrices, urbanPremiumCities, asOf);
+      plan = createTariffPlan({clientCity: effectiveQuoteForm.clientCity, priorAc: effectiveQuoteForm.priorAc}, acKw, adminPrices, urbanPremiumCities, asOf);
     } catch (error) { setErrorMsg(error.message); return; }
     const tariffPlan = period(asOf) === 'legacy' ? undefined : plan;
     const baseCalculatedTariff = plan.base;
@@ -3351,8 +3352,6 @@ export default function App() {
     };
 
     if (!tariffPlan) {
-      delete quotePayload.applicationDate;
-      delete quotePayload.operationDate;
       delete quotePayload.priorAc;
     }
     setQuoteDraft({ ...quotePayload, ...recomputeInvestmentMetrics(quotePayload, initialInvestment, adminPrices) });
@@ -3365,7 +3364,7 @@ export default function App() {
     if (!quoteDraft) return;
     if (stale(quoteDraft.tariffPlan, currentDay())) {
       backFromPriceConfirm();
-      setErrorMsg('תקופת התעריף השתנתה. יש לבדוק את מועד ההגשה ולחשב מחדש.');
+      setErrorMsg('תאריך החישוב השתנה. יש לחשב את ההצעה מחדש.');
       return;
     }
     const amount = Math.round(parseFloat(String(agentOfferPriceInput).replace(/,/g, '')) || 0);
@@ -3398,7 +3397,7 @@ export default function App() {
       const current = activeTab === 'priceConfirm' ? quoteDraft : generatedQuote;
       if (current && stale(current.tariffPlan,today)) {
         setActiveTab('sales');
-        setErrorMsg('תקופת התעריף השתנתה. הנתונים נשמרו בטופס. יש לבדוק את מועד ההגשה ולחשב מחדש.');
+        setErrorMsg('תאריך החישוב השתנה. הנתונים נשמרו בטופס. יש לחשב את ההצעה מחדש.');
       }
     }
   }, [activeTab, generatedQuote, quoteDraft, released, shareQuoteId, today]);
@@ -4541,17 +4540,17 @@ export default function App() {
                 {released && <fieldset className="rounded-2xl border border-white/15 p-5 space-y-3 text-right">
                   <legend className="px-2 font-bold text-white">תעריף לפי מועד הגשת בקשת החיבור</legend>
                   <div className="grid gap-3 md:grid-cols-3">
-                    <label className="text-sm text-slate-200">מועד הגשה בפועל או משוער
-                      <input type="date" dir="ltr" name="applicationDate" min="2026-01-01" max="2027-12-31" value={quoteForm.applicationDate || today} onChange={handleFormChange} className="block w-full min-w-0 bg-slate-800 p-3 mt-1 rounded-xl text-white [color-scheme:dark]"/></label>
+                    <label className="text-sm text-slate-200">הגשת בקשת חיבור משוערת
+                      <output dir="ltr" data-testid="filing-date" className="block bg-slate-800 p-3 mt-1 rounded-xl text-white">{today.split('-').reverse().join('.')}</output></label>
                     <label className="text-sm text-slate-200">הפעלה מסחרית משוערת
-                      <input type="date" dir="ltr" name="operationDate" min={quoteForm.applicationDate > today ? quoteForm.applicationDate : today} value={quoteForm.operationDate || (quoteForm.applicationDate > today ? quoteForm.applicationDate : today)} onChange={handleFormChange} className="block w-full min-w-0 bg-slate-800 p-3 mt-1 rounded-xl text-white [color-scheme:dark]"/></label>
+                      <output dir="ltr" data-testid="operation-date" className="block bg-slate-800 p-3 mt-1 rounded-xl text-white">{forecastStart.split('-').reverse().join('.')}</output></label>
                     <label className="text-sm text-slate-200">הספק קודם מאושר (קילוואט AC)
                       <input type="number" dir="ltr" name="priorAc" min="0" max="630" step="0.01" placeholder="0" value={quoteForm.priorAc} onChange={handleFormChange} className="block w-full bg-slate-800 p-3 mt-1 rounded-xl text-white"/></label>
                   </div>
-                  <p className="text-sm text-slate-300">ברירת המחדל היא היום בישראל. יש לעדכן לפי אישור הגשת הבקשה ולפי מועד ההפעלה הצפוי. בהרחבה יש להזין את ההספק הקודם באותו מקום צרכנות. האומדן מתייחס לתוספת בלבד.</p>
-                  {(quoteForm.applicationDate || today).startsWith('2027-') && (
+                  <p className="text-sm text-slate-300">התאריכים מחושבים אוטומטית לפי יום הכנת ההצעה בישראל ובהנחה שהמערכת תופעל כעבור {OPERATION_DELAY_DAYS} ימים קלנדריים. אם כבר הוגשה בקשה, יש לאמת את התעריף מול המשרד. בהרחבה יש להזין את ההספק הקודם באותו מקום צרכנות. האומדן מתייחס לתוספת בלבד.</p>
+                  {today.startsWith('2027-') && (
                     <p className="text-sm text-emerald-200 mt-2" aria-live="polite">
-                      תקופת התעריף המשוערת עד 31.12.2048 · {termLabel(quoteForm.operationDate || (quoteForm.applicationDate > today ? quoteForm.applicationDate : today))}
+                      תקופת התעריף המשוערת עד 31.12.2048 · {termLabel(forecastStart)}
                     </p>
                   )}
                   <details className="text-sm text-blue-100"><summary className="cursor-pointer">הנחיות ליועץ · החלטות 75705 ו־75704</summary>

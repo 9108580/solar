@@ -1,4 +1,4 @@
-import {termLabel,operatingDates,annualTerms,createTariffPlan,israelDate,period,stale} from './tariffPlan';
+import {estimatedStart,termLabel,operatingDates,annualTerms,createTariffPlan,israelDate,period,stale} from './tariffPlan';
 const settings = {urbanPremiumAgorotPerKwh:6,urbanPremiumValidUntilYear:2042,
   tariffBands:[{upToKw:15,agorotPerKwh:48},{upToKw:100,agorotPerKwh:37.31},
     {upToKw:300,agorotPerKwh:34.37},{upToKw:null,agorotPerKwh:28.44}]};
@@ -19,7 +19,7 @@ test('existing installed AC contributes no second allowance',()=>{
   expect(plan({priorAc:299},2).base).toBeCloseTo((.3437+.2844)/2*.9588,8);
 });
 test('premium cutoffs, partial year, no unearned year 2049',()=>{
-  const p=plan({clientCity:'נהריה'});
+  const p=plan({clientCity:'נהריה',operationDate:'2027-01-01'});
   expect(p.years).toBe(22);
   expect(annualTerms(p,11).rate).toBeCloseTo(.520224,9);
   expect(annualTerms(p,12).rate).toBeCloseTo(.460224,9);
@@ -31,7 +31,7 @@ test('premium cutoffs, partial year, no unearned year 2049',()=>{
   expect(plan({clientCity:'נהריח'}).eligible).toBe(false);
 });
 test('a 2026 filing stays at the original tariff despite a 2027 start',()=>{
-  const p=plan({applicationDate:'2026-12-31',clientCity:'נהריה'});
+  const p=plan({applicationDate:'2026-12-31',operationDate:'2027-01-01',clientCity:'נהריה'});
   expect(p.base).toBeCloseTo(.48);expect(p.premiumEnd).toBe(2042);
   expect(annualTerms(p,16).rate).toBeCloseTo(.54);
   expect(annualTerms(p,17).rate).toBeCloseTo(.48);
@@ -63,4 +63,26 @@ test('same filing date keeps its rate while each day of delayed start reduces th
   expect(operatingDates(a,22)).toBe('15.10.2048 – 31.12.2048');
   expect(annualTerms(a,22).fraction).toBeCloseTo(78/365,10);
   expect(annualTerms(b,22).fraction).toBeCloseTo(77/365,10);
+});
+
+test.each([
+  ['2027-01-01','2027-04-01','2027H1'],['2027-06-30','2027-09-28','2027H1'],
+  ['2027-07-01','2027-09-29','2027H2'],['2027-09-01','2027-11-30','2027H2'],
+  ['2027-10-03','2028-01-01','2027H2'],['2027-12-01','2028-02-29','2027H2'],
+  ['2027-12-31','2028-03-30','2027H2']
+])('automatic dates on %s include weekends and DST', (day,start,band)=>{
+  const p=plan({},15,day);
+  expect(p).toMatchObject({date:day,estimated:true,start,band,last:'2049-01-01'});
+  expect(estimatedStart(day)).toBe(start);
+  expect(Date.parse(p.start)-Date.parse(p.date)).toBe(90*86400000);
+  expect(operatingDates(p,p.years)).toMatch(/31[.]12[.]2048$/);
+});
+test('January estimate prorates the urban premium and last payment, then expires the next day',()=>{
+  const p=plan({clientCity:'נהריה'});
+  expect(termLabel(p.start)).toBe('21 שנים ו־9 חודשים');
+  expect(annualTerms(p,11).rate).toBeCloseTo(.460224+.06*275/365,9);
+  expect(annualTerms(p,22).fraction).toBeCloseTo(275/365,9);
+  expect(stale(p,'2027-01-01')).toBe(false);
+  expect(stale(p,'2027-01-02')).toBe(true);
+  expect(plan({},15,'2026-12-31').start).toBe('2026-12-31');
 });
