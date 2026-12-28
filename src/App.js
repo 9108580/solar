@@ -4547,7 +4547,7 @@ export default function App() {
                     <label className="text-sm text-slate-200">הספק קודם מאושר (קילוואט AC)
                       <input type="number" dir="ltr" name="priorAc" min="0" max="630" step="0.01" placeholder="0" value={quoteForm.priorAc} onChange={handleFormChange} className="block w-full bg-slate-800 p-3 mt-1 rounded-xl text-white"/></label>
                   </div>
-                  <p className="text-sm text-slate-300">התאריכים מחושבים אוטומטית לפי יום הכנת ההצעה בישראל ובהנחה שהמערכת תופעל כעבור {OPERATION_DELAY_DAYS} ימים קלנדריים. אם כבר הוגשה בקשה, יש לאמת את התעריף מול המשרד. בהרחבה יש להזין את ההספק הקודם באותו מקום צרכנות. האומדן מתייחס לתוספת בלבד.</p>
+                  <p className="text-sm text-slate-300">התאריכים מחושבים אוטומטית לפי יום הכנת ההצעה בישראל ובהנחה שהמערכת תופעל כעבור {OPERATION_DELAY_DAYS} ימים קלנדריים (מועד ההפעלה המדויק תלוי בחברת החשמל). אם כבר הוגשה בקשה, יש לאמת את התעריף מול המשרד. בהרחבה יש להזין את ההספק הקודם באותו מקום צרכנות. האומדן מתייחס לתוספת בלבד.</p>
                   {today.startsWith('2027-') && (
                     <p className="text-sm text-emerald-200 mt-2" aria-live="polite">
                       תקופת התעריף המשוערת עד 31.12.2048 · {termLabel(forecastStart)}
@@ -5219,7 +5219,7 @@ export default function App() {
                     )}
                     {generatedQuote.tariffPlan && <p className="text-center text-sm leading-relaxed text-slate-700 mb-4 print:text-xs">
                       אומדן במסלול הרגיל לפי מועד הגשה{generatedQuote.tariffPlan.estimated ? ' משוער' : ' שנמסר'} <bdi>{generatedQuote.tariffPlan.date.split('-').reverse().join('.')}</bdi>
-                      {' · '}הפעלה משוערת <bdi>{generatedQuote.tariffPlan.start.split('-').reverse().join('.')}</bdi>
+                      {' · '}הפעלה משוערת <bdi>{generatedQuote.tariffPlan.start.split('-').reverse().join('.')}</bdi> (מועד ההפעלה המדויק תלוי בחברת החשמל)
                       {generatedQuote.tariffPlan.band !== 'legacy' && <> · תעריף עד <bdi>31.12.2048</bdi> · <strong>{termLabel(generatedQuote.tariffPlan.start,generatedQuote.tariffPlan.last)}</strong> · שנה חלקית מחושבת לפי ימים</>}
                       {generatedQuote.tariffPlan.existing > 0 && ' · להרחבה בלבד, הספק קודם ' + generatedQuote.tariffPlan.existing + ' קילוואט'}
                       {' · '}בכפוף לאישור המחלק ולשיטת ההתחשבנות. החישוב מניח תשלום על מלוא הייצור.
