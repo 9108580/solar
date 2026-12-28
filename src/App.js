@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { annualTerms, createTariffPlan, israelDate, period, stale } from './tariffPlan';
+import { annualTerms, createTariffPlan, israelDate, period, stale, termLabel, operatingDates } from './tariffPlan';
 import { getSupabase } from './supabaseClient';
 import { prepareAdminPricesForCloud, publicAdminAssetUrl } from './adminCloudPayload';
 import {
@@ -3260,7 +3260,7 @@ export default function App() {
     } catch (error) { setErrorMsg(error.message); return; }
     const tariffPlan = period(asOf) === 'legacy' ? undefined : plan;
     const baseCalculatedTariff = plan.base;
-    const hasUrbanPremium = plan.eligible;
+    const hasUrbanPremium = plan.eligible && (!tariffPlan || Number(plan.start.slice(0,4)) <= plan.premiumEnd);
     const projectionStartYear = Number(plan.start.slice(0,4));
     const baseProductionHours = requiredNumberSetting(adminPrices, 'productionHours');
     let productionHoursValid = baseProductionHours;
@@ -4549,6 +4549,11 @@ export default function App() {
                       <input type="number" dir="ltr" name="priorAc" min="0" max="630" step="0.01" placeholder="0" value={quoteForm.priorAc} onChange={handleFormChange} className="block w-full bg-slate-800 p-3 mt-1 rounded-xl text-white"/></label>
                   </div>
                   <p className="text-sm text-slate-300">ברירת המחדל היא היום בישראל. יש לעדכן לפי אישור הגשת הבקשה ולפי מועד ההפעלה הצפוי. בהרחבה יש להזין את ההספק הקודם באותו מקום צרכנות. האומדן מתייחס לתוספת בלבד.</p>
+                  {(quoteForm.applicationDate || today).startsWith('2027-') && (
+                    <p className="text-sm text-emerald-200 mt-2" aria-live="polite">
+                      תקופת התעריף המשוערת עד 31.12.2048 · {termLabel(quoteForm.operationDate || (quoteForm.applicationDate > today ? quoteForm.applicationDate : today))}
+                    </p>
+                  )}
                   <details className="text-sm text-blue-100"><summary className="cursor-pointer">הנחיות ליועץ · החלטות 75705 ו־75704</summary>
                     <p className="mt-2">מועד הגשת הבקשה קובע. יש לשמור אסמכתה. עד 15 קילוואט במסלול הרגיל חל תעריף של 48 אג׳ לבקשות 2026, כ־46.02 אג׳ בינואר–יוני 2027 וכ־44.04 אג׳ ביולי–דצמבר. החישוב משוקלל לפי מדרגות AC. יש לאמת יישוב ומונה ייצור לפני הכללת פרמיה. תשובות מחלק ברבעון הראשון עשויות להתעדכן עד 1.4.2027. תעריף 2027 מסתיים ב־31.12.2048.</p>
                   </details>
@@ -5216,7 +5221,7 @@ export default function App() {
                     {generatedQuote.tariffPlan && <p className="text-center text-sm leading-relaxed text-slate-700 mb-4 print:text-xs">
                       אומדן במסלול הרגיל לפי מועד הגשה{generatedQuote.tariffPlan.estimated ? ' משוער' : ' שנמסר'} <bdi>{generatedQuote.tariffPlan.date.split('-').reverse().join('.')}</bdi>
                       {' · '}הפעלה משוערת <bdi>{generatedQuote.tariffPlan.start.split('-').reverse().join('.')}</bdi>
-                      {generatedQuote.tariffPlan.band !== 'legacy' && ' · תעריף עד 31.12.2048, בחישוב יחסי לשנה חלקית'}
+                      {generatedQuote.tariffPlan.band !== 'legacy' && <> · תעריף עד <bdi>31.12.2048</bdi> · <strong>{termLabel(generatedQuote.tariffPlan.start,generatedQuote.tariffPlan.last)}</strong> · שנה חלקית מחושבת לפי ימים</>}
                       {generatedQuote.tariffPlan.existing > 0 && ' · להרחבה בלבד, הספק קודם ' + generatedQuote.tariffPlan.existing + ' קילוואט'}
                       {' · '}בכפוף לאישור המחלק ולשיטת ההתחשבנות. החישוב מניח תשלום על מלוא הייצור.
                     </p>}
@@ -5625,7 +5630,7 @@ export default function App() {
                        generatedQuote.showLoanSimulation ? 'quote-print-cashflow-sheet' : ''
                      }`}
                    >
-                      <h3 className="text-lg font-bold text-blue-900 mb-4 flex items-center gap-2 print:mb-2 print:text-base"><TrendingUp className="text-orange-500 w-5 h-5"/> תחזית תזרים מזומנים ({generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' ? 'עד סוף 2048' : '25 שנה'})</h3>
+                      <h3 className="text-lg font-bold text-blue-900 mb-4 flex items-center gap-2 print:mb-2 print:text-base"><TrendingUp className="text-orange-500 w-5 h-5"/> תחזית תזרים מזומנים ({generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' ? termLabel(generatedQuote.tariffPlan.start) + ' עד סוף 2048' : '25 שנה'})</h3>
                       
                       <div className="quote-print-cashflow-chart h-48 sm:h-52 flex items-end justify-between gap-2 md:gap-6 mt-6 relative border-b-2 border-slate-300 pb-2 print:mt-3 print:h-36">
                         {/* 0 Line marker */}
@@ -5660,7 +5665,7 @@ export default function App() {
                                
                                {/* Year Label */}
                                <div className="absolute -bottom-8 text-xs md:text-sm font-medium text-slate-600">
-                                 {point.year === 0 ? 'התקנה' : `שנה ${point.year}`}
+                                 {point.year === 0 ? 'התקנה' : (generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' && point.year === generatedQuote.tariffPlan.years) ? 'סוף 2048' : `שנה ${point.year}`}
                                </div>
                             </div>
                           )
@@ -5727,7 +5732,11 @@ export default function App() {
                               <tbody>
                                  {generatedQuote.loanSimulation.map((row) => (
                                     <tr key={row.year} className="border-b border-slate-100 hover:bg-blue-50/50 transition-colors">
-                                       <td className="py-2 px-1 sm:px-2 font-semibold text-slate-800 tabular-nums align-middle">{row.year}</td>
+                                       <td className="py-2 px-1 sm:px-2 font-semibold text-slate-800 tabular-nums align-middle">
+                                         {row.year}
+                                         {generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' &&
+                                           <bdi dir="ltr" className="block text-[10px] font-normal whitespace-normal text-slate-600 print:hidden">{operatingDates(generatedQuote.tariffPlan,row.year)}</bdi>}
+                                       </td>
                                        <td className="py-2 px-1 sm:px-2 font-medium text-slate-700 tabular-nums align-middle break-normal">₪{Math.round(row.income).toLocaleString()}</td>
                                        <td className="py-2 px-1 sm:px-2 font-medium text-red-600 tabular-nums align-middle break-normal">{row.repayment > 0 ? `- ₪${Math.round(row.repayment).toLocaleString()}` : '—'}</td>
                                        <td className="py-2 px-1 sm:px-2 font-bold text-green-700 tabular-nums align-middle break-normal">{row.netProfit > 0 ? `₪${Math.round(row.netProfit).toLocaleString()}` : '—'}</td>

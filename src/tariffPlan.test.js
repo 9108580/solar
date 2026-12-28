@@ -1,4 +1,4 @@
-import {annualTerms,createTariffPlan,israelDate,period,stale} from './tariffPlan';
+import {termLabel,operatingDates,annualTerms,createTariffPlan,israelDate,period,stale} from './tariffPlan';
 const settings = {urbanPremiumAgorotPerKwh:6,urbanPremiumValidUntilYear:2042,
   tariffBands:[{upToKw:15,agorotPerKwh:48},{upToKw:100,agorotPerKwh:37.31},
     {upToKw:300,agorotPerKwh:34.37},{upToKw:null,agorotPerKwh:28.44}]};
@@ -44,4 +44,23 @@ test('unverified dates and capacities are rejected',()=>{
   for(const f of [{priorAc:616},{applicationDate:'2027-02-29'},{operationDate:'2049-01-01'},
     {applicationDate:'2028-01-01'},{operationDate:'2027-07-01',applicationDate:'2027-08-01'}])
     expect(()=>plan(f)).toThrow();
+});
+
+test.each([
+ ['2027-01-01','22 שנים'],['2027-04-01','21 שנים ו־9 חודשים'],
+ ['2027-07-01','21 שנים ו־6 חודשים'],['2027-10-15','21 שנים וחודשיים ו־17 ימים'],
+ ['2028-01-01','21 שנים'],['2028-02-29','20 שנים ו־10 חודשים ויום'],
+ ['2048-12-31','יום']
+])('actual duration for a start on %s',(start,label)=>{
+  const p=plan({operationDate:start});
+  expect(termLabel(p.start,p.last)).toBe(label);
+  expect(operatingDates(p,p.years).endsWith('31.12.2048')).toBe(true);
+  expect(annualTerms(p,p.years+1).rate).toBe(0);
+});
+test('same filing date keeps its rate while each day of delayed start reduces the paid term',()=>{
+  const a=plan({operationDate:'2027-10-15'}),b=plan({operationDate:'2027-10-16'});
+  expect(a.base).toBe(b.base);
+  expect(operatingDates(a,22)).toBe('15.10.2048 – 31.12.2048');
+  expect(annualTerms(a,22).fraction).toBeCloseTo(78/365,10);
+  expect(annualTerms(b,22).fraction).toBeCloseTo(77/365,10);
 });

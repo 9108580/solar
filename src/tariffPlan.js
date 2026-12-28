@@ -68,3 +68,29 @@ export function stale(plan,today) {
   return !plan ? period(today)!=='legacy' :
     (plan.estimated && period(plan.date)!==period(today) && plan.date<today);
 }
+
+// Exclusive end (1 Jan 2049) includes all of 31 Dec 2048. Use calendar months,
+// not 365-day years. All regulatory cutoffs are the first day of January.
+export function termLabel(start, endExclusive = '2049-01-01') {
+  period(start);
+  period(endExclusive);
+  if (start >= endExclusive) return '0 ימים';
+  const [year,month,day] = start.split('-').map(Number);
+  const endYear = Number(endExclusive.slice(0,4));
+  const months = (endYear-year)*12 + 1-month - (day === 1 ? 0 : 1);
+  const days = day === 1 ? 0 : new Date(Date.UTC(year,month,0)).getUTCDate() - day + 1;
+  const years = Math.floor(months/12);
+  const parts = [];
+  if (years) parts.push(years===1 ? 'שנה' : years===2 ? 'שנתיים' : years+' שנים');
+  if (months%12) parts.push(months%12===1 ? 'חודש' : months%12===2 ? 'חודשיים' : months%12+' חודשים');
+  if (days) parts.push(days===1 ? 'יום' : days===2 ? 'יומיים' : days+' ימים');
+  return parts.join(' ו־').replace(/ו־(?=[א-ת])/g,'ו');
+}
+
+export function operatingDates(plan, year) {
+  const from = anniversary(plan.start,year-1);
+  const to = Math.min(Date.parse(anniversary(plan.start,year)),Date.parse(plan.last));
+  const through = new Date(to-86400000).toISOString().slice(0,10);
+  const show = date => date.split('-').reverse().join('.');
+  return show(from) + ' – ' + show(through);
+}
