@@ -1378,6 +1378,51 @@ function QuoteEquipDatasheetCaption({ datasheet, datasheetTitle, onOpen, childre
   );
 }
 
+// Use the issued quote's own files. The live catalog may have changed since then.
+export function QuotePanelCards({ quote, onOpen }) {
+  if (!(quote.calculatedNumPanels > 0)) return null;
+  const panels = Array.isArray(quote.panelDetailsList) && quote.panelDetailsList.length
+    ? quote.panelDetailsList : [{}];
+  return panels.map((panel, index) => {
+    const logo = normalizeDatasheet(panel?.logo ?? (index === 0 ? quote.panelLogo : null));
+    const logoSrc = logo?.mimeType.startsWith('image/') ? datasheetToSrc(logo) : null;
+    const sheet = normalizeDatasheet(panel?.datasheet ?? (index === 0 ? quote.panelDatasheet : null));
+    const viewable = isDatasheetViewable(sheet);
+    const label = (logoSrc || viewable) && typeof panel?.name === 'string' && panel.name.trim()
+      ? panel.name.trim() : QUOTE_PANELS_GENERIC_TITLE_HE;
+    const title = `מפרט טכני — ${label}`;
+    const image = (
+      <img
+        src={logoSrc || QUOTE_PANELS_GENERIC_IMG}
+        alt={logoSrc ? label : ''}
+        className={logoSrc ? QUOTE_BRAND_LOGO_IMG_FILL_CLASS : `${QUOTE_EQUIP_PHOTO_TILE_IMG_CLASS} object-[50%_72%]`}
+      />
+    );
+    return (
+      <div key={`${panel?.id || 'panel'}-${index}`} className={QUOTE_PANELS_STRIP_CELL}>
+        {viewable ? (
+          <button
+            type="button"
+            aria-label={title}
+            onClick={() => onOpen(title, sheet)}
+            className={`${QUOTE_EQUIP_LOGO_TILE_CLASS} cursor-pointer focus-visible:ring-2 focus-visible:ring-orange-400`}
+          >
+            {image}
+          </button>
+        ) : <div className={QUOTE_EQUIP_LOGO_TILE_CLASS}>{image}</div>}
+        <QuoteEquipDatasheetCaption datasheet={sheet} datasheetTitle={title} onOpen={onOpen}>
+          <bdi>{label}</bdi>
+        </QuoteEquipDatasheetCaption>
+        {!logoSrc && !viewable && (
+          <span className="block px-1 text-center text-[10px] font-semibold leading-snug text-slate-300 md:text-xs print:text-slate-600 [text-shadow:0_1px_3px_rgba(0,0,0,0.85)] print:[text-shadow:none]">
+            {QUOTE_PANELS_GENERIC_BODY_HE}
+          </span>
+        )}
+      </div>
+    );
+  });
+}
+
 function aggregateInverterLogosForQuote(inverterDetailsList) {
   const map = new Map();
   (inverterDetailsList || []).forEach((row) => {
@@ -2803,9 +2848,13 @@ export default function App() {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(max-width: 900px), (pointer: coarse)').matches;
     const isPdf = String(n.mimeType || '').toLowerCase().includes('pdf');
-    if (isMobileLike && isPdf) {
-      const opened = window.open(src, '_blank', 'noopener,noreferrer');
-      if (!opened) window.location.href = src;
+    if (isMobileLike && isPdf && n.storagePath) {
+      // noopener can return null even on success. Keep the quote open in its tab.
+      const link = document.createElement('a');
+      link.href = src;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
       return;
     }
 
@@ -5295,23 +5344,7 @@ export default function App() {
                       <div className="mx-auto mt-5 h-px w-24 rounded-full bg-gradient-to-l from-transparent via-orange-400/80 to-transparent print:via-blue-400/60" aria-hidden />
                     </div>
                     <div className="quote-print-equipment-strip mx-auto flex max-w-5xl flex-wrap items-start justify-center gap-3 md:gap-4 print:gap-2">
-                      {(generatedQuote.calculatedNumPanels || 0) > 0 && (
-                        <div className={QUOTE_PANELS_STRIP_CELL}>
-                          <div className={QUOTE_EQUIP_LOGO_TILE_CLASS}>
-                            <img
-                              src={QUOTE_PANELS_GENERIC_IMG}
-                              alt=""
-                              className={`${QUOTE_EQUIP_PHOTO_TILE_IMG_CLASS} object-[50%_72%]`}
-                            />
-                          </div>
-                          <span className={QUOTE_EQUIP_BELOW_CAPTION_CLASS}>
-                            {QUOTE_PANELS_GENERIC_TITLE_HE}
-                          </span>
-                          <span className="block px-1 text-center text-[10px] font-semibold leading-snug text-slate-300 md:text-xs print:text-slate-600 [text-shadow:0_1px_3px_rgba(0,0,0,0.85)] print:[text-shadow:none]">
-                            {QUOTE_PANELS_GENERIC_BODY_HE}
-                          </span>
-                        </div>
-                      )}
+                      <QuotePanelCards quote={generatedQuote} onOpen={openQuoteDatasheet} />
                       {aggregatedQuoteInverterLogos.map((row) => {
                         return (
                         <div
