@@ -18,9 +18,9 @@ export function period(date) {
 export const OPERATION_DELAY_DAYS = 90;
 
 // Calendar dates only. Adding days in UTC avoids changes in Israel's UTC offset.
-export function estimatedStart(filing) {
-  period(filing);
-  const day = new Date(filing);
+export function estimatedStart(signingDate) {
+  period(signingDate);
+  const day = new Date(signingDate);
   day.setUTCDate(day.getUTCDate() + OPERATION_DELAY_DAYS);
   return day.toISOString().slice(0,10);
 }
@@ -31,7 +31,9 @@ export function createTariffPlan(form, ac, settings, cities, today) {
   const band = period(date);
   const existing = Number(active && form.priorAc || 0);
   const capacity = Number(ac);
-  const start = active ? (form.operationDate || estimatedStart(date)) : today;
+  // No signed agreement at quote time. Use the quote day as the assumed signing date.
+  const assumedSigningDate = active && !form.operationDate ? today : undefined;
+  const start = active ? (form.operationDate || estimatedStart(assumedSigningDate)) : today;
   period(start);
   if (date < '2026-01-01' || band === 'pending') throw new Error('נדרש תעריף מאומת לשנת הגשת הבקשה');
   if (start < date || start < today) throw new Error('מועד ההפעלה הצפוי לא יכול להיות לפני היום או לפני הגשת הבקשה');
@@ -51,7 +53,7 @@ export function createTariffPlan(form, ac, settings, cities, today) {
     (total(existing + capacity) - total(existing)) / capacity * factor;
   const last = modern ? '2049-01-01' : anniversary(start,25);
   if (start >= last) throw new Error('מועד ההפעלה חורג מתקופת התעריף');
-  return { date, estimated: !form.applicationDate || date > today, start, band, existing,
+  return { date, estimated: !form.applicationDate || date > today, assumedSigningDate, start, band, existing,
     factor, base, eligible, city:eligible ? match.matchedCity : null, add, premiumEnd,
     last, tariffBands, years: modern ? 2049-Number(start.slice(0,4)) : 25 };
 }

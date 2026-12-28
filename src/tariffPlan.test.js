@@ -72,7 +72,7 @@ test.each([
   ['2027-12-31','2028-03-30','2027H2']
 ])('automatic dates on %s include weekends and DST', (day,start,band)=>{
   const p=plan({},15,day);
-  expect(p).toMatchObject({date:day,estimated:true,start,band,last:'2049-01-01'});
+  expect(p).toMatchObject({date:day,estimated:true,assumedSigningDate:day,start,band,last:'2049-01-01'});
   expect(estimatedStart(day)).toBe(start);
   expect(Date.parse(p.start)-Date.parse(p.date)).toBe(90*86400000);
   expect(operatingDates(p,p.years)).toMatch(/31[.]12[.]2048$/);
