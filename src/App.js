@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { OPERATION_DELAY_DAYS, estimatedStart, annualTerms, createTariffPlan, israelDate, period, stale, termLabel, operatingDates } from './tariffPlan';
 import { getSupabase } from './supabaseClient';
 import { prepareAdminPricesForCloud, publicAdminAssetUrl } from './adminCloudPayload';
 import {
@@ -12,7 +13,6 @@ import { prepareSavedQuoteForViewing } from './savedQuoteView';
 import {
   assertPricingReady,
   buildPricingSnapshot,
-  calculateTariffFromSettings,
   getEffectiveTariffForCalendarYear,
   requiredNumberSetting,
   requiredProductNumber,
@@ -23,7 +23,6 @@ import {
 } from './pricingSettings';
 import {
   DEFAULT_URBAN_PREMIUM_CITIES,
-  resolveUrbanPremiumFromCity,
 } from './urbanPremiumCities';
 import {
   normalizeStorageElectricalBoards,
@@ -92,6 +91,8 @@ function quoteShareAbsoluteUrl(quoteId) {
 /** תוקף קישור הצעה ללקוח (לא קשור להטבת 7 ימים בהצעה) */
 const SHARE_LINK_VALIDITY_DAYS = 90;
 const SHARE_LINK_VALIDITY_LABEL_HE = '90 ימים';
+
+const OPERATION_ESTIMATE_HE = `לצורך האומדן מניחים שההסכם ייחתם ביום הכנת ההצעה. ההפעלה המסחרית צפויה ${OPERATION_DELAY_DAYS} ימים קלנדריים ממועד חתימת ההסכם (מועד ההפעלה המדויק תלוי בחברת החשמל).`;
 
 /** העתקה סינכרונית ללוח (fallback: textarea + execCommand) */
 async function copyTextSync(text) {
@@ -775,8 +776,9 @@ function getQuoteIncomeGetters(quote, settings) {
   const projectionStartYear = quote.projectionStartYear;
   const year1Production = quote.estimatedYearlyProductionKwh;
 
-  const getTariffForModelYear = (modelYear) =>
-    getEffectiveTariffForCalendarYear(
+  const getTariffForModelYear = (modelYear) => quote.tariffPlan
+    ? annualTerms(quote.tariffPlan,modelYear).rate
+    : getEffectiveTariffForCalendarYear(
       baseTariff,
       hasUrbanPremium,
       projectionStartYear + modelYear - 1,
@@ -791,6 +793,8 @@ function getQuoteIncomeGetters(quote, settings) {
 }
 
 function recomputeInvestmentMetrics(quote, initialInvestment, adminPrices) {
+  const years = quote.tariffPlan?.years || 25;
+  const fraction = y => quote.tariffPlan ? annualTerms(quote.tariffPlan,y).fraction : 1;
   const financialSettings = quote.pricingSnapshot || adminPrices;
   const { getYearlyEstimatedIncome } = getQuoteIncomeGetters(quote, financialSettings);
   const estimatedYearlySavingsYear1 = getYearlyEstimatedIncome(1);
@@ -800,13 +804,13 @@ function recomputeInvestmentMetrics(quote, initialInvestment, adminPrices) {
   if (estimatedYearlySavingsYear1 > 0 && initialInvestment > 0) {
     annualYield = (estimatedYearlySavingsYear1 / initialInvestment) * 100;
     let cumulativeSavings = 0;
-    for (let y = 1; y <= 25; y++) {
+    for (let y = 1; y <= years; y++) {
       const yearIncome = getYearlyEstimatedIncome(y);
       if (yearIncome <= 0) continue;
       const prevCumulative = cumulativeSavings;
       cumulativeSavings += yearIncome;
       if (cumulativeSavings >= initialInvestment) {
-        roiYears = y - 1 + (initialInvestment - prevCumulative) / yearIncome;
+        roiYears = y - 1 + fraction(y) * (initialInvestment - prevCumulative) / yearIncome;
         break;
       }
     }
@@ -822,13 +826,15 @@ function recomputeInvestmentMetrics(quote, initialInvestment, adminPrices) {
 
   let remainingDebt = initialInvestment;
   const loanSimulation = [];
-  for (let year = 1; year <= 25; year++) {
+  for (let year = 1; year <= years; year++) {
     const currentYearIncome = getYearlyEstimatedIncome(year);
     let yearlyRepaymentAccumulator = 0;
-    const monthlyIncome = currentYearIncome / 12;
-    for (let m = 0; m < 12; m++) {
+    const months = 12 * fraction(year);
+    for (let m = 0; m < months; m++) {
+      const part = Math.min(1, months-m);
+      const monthlyIncome = currentYearIncome * part / months;
       if (remainingDebt > 0) {
-        const interestAccrued = remainingDebt * (annualInterestRate / 12);
+        const interestAccrued = remainingDebt * (annualInterestRate / 12) * part;
         remainingDebt += interestAccrued;
         if (monthlyIncome >= remainingDebt) {
           yearlyRepaymentAccumulator += remainingDebt;
@@ -853,14 +859,8 @@ function recomputeInvestmentMetrics(quote, initialInvestment, adminPrices) {
     return total;
   };
 
-  const graphData = [
-    { year: 0, flow: -initialInvestment },
-    { year: 5, flow: getCumulativeIncomeWithDegradation(5) - initialInvestment },
-    { year: 10, flow: getCumulativeIncomeWithDegradation(10) - initialInvestment },
-    { year: 15, flow: getCumulativeIncomeWithDegradation(15) - initialInvestment },
-    { year: 20, flow: getCumulativeIncomeWithDegradation(20) - initialInvestment },
-    { year: 25, flow: getCumulativeIncomeWithDegradation(25) - initialInvestment },
-  ];
+  const graphData = [0,5,10,15,20].filter(y => y < years).concat(years)
+    .map(year => ({year, flow:getCumulativeIncomeWithDegradation(year) - initialInvestment}));
   const maxProfit = Math.max(1, ...graphData.map((d) => d.flow || 0));
   const minLoss = Math.min(0, ...graphData.map((d) => d.flow || 0));
 
@@ -2065,6 +2065,42 @@ export default function App() {
     }
   });
 
+  // Calibrate the browser clock with the same origin, including clients outside Israel.
+  const clockOffset = useRef(0);
+  const [today, setToday] = useState(() => israelDate());
+  const currentDay = useCallback(() => israelDate(Date.now() + clockOffset.current), []);
+  const released = period(today) !== 'legacy';
+  const forecastStart = released ? estimatedStart(today) : null;
+  useEffect(() => {
+    if (shareQuoteId) return;
+    let closed = false;
+    let timer;
+    function tick() {
+      if (closed) return;
+      setToday(currentDay());
+      clearTimeout(timer);
+      const time = Date.now() + clockOffset.current;
+      timer = setTimeout(tick, Math.min(60000, 60000 - time % 60000));
+    }
+    async function sync() {
+      tick();
+      if (window.location.protocol !== 'https:') return;
+      try {
+        const response = await fetch('/?mes-clock=' + Date.now(), {method:'HEAD',cache:'no-store'});
+        const server = Date.parse(response.headers.get('date'));
+        if (response.ok && Number.isFinite(server) && !closed) {
+          const delta = server - Date.now();
+          clockOffset.current = Math.abs(delta) < 2000 ? 0 : delta;
+          tick();
+        }
+      } catch { /* Keep the last known offset while offline. */ }
+    }
+    sync();
+    window.addEventListener('pageshow',sync);
+    document.addEventListener('visibilitychange',sync);
+    return () => {closed=true;clearTimeout(timer);window.removeEventListener('pageshow',sync);document.removeEventListener('visibilitychange',sync);};
+  }, [currentDay, shareQuoteId]);
+
   const [activeTab, setActiveTab] = useState('sales'); 
   const [openAdminSection, setOpenAdminSection] = useState('panels'); 
   
@@ -2267,7 +2303,8 @@ export default function App() {
     /** ביתית בלבד: green = מסלול ירוק (AC≤15), production_meter = עם מונה ייצור */
     residentialTrack: 'green',
     clientName: '',
-    clientCity: '', 
+    priorAc: '',
+    clientCity: '',
     systemSizeKw: '',
     systemSizeAcKw: '',
     /** הגבלת הספק ממיר (כיוול) — אם מסומן, AC והאופטימייזרים לפי הערך */
@@ -2519,6 +2556,10 @@ export default function App() {
 
   const handleCreateShareLink = useCallback(async () => {
     if (!generatedQuote) return;
+    if (stale(generatedQuote.tariffPlan, currentDay())) {
+      setShareLinkFeedback({type:'error',text:'תאריך החישוב השתנה. יש לחשב את ההצעה מחדש לפני שיתוף.'});
+      return;
+    }
     if (!supabase) {
       setShareLinkFeedback({ type: 'error', text: 'אין חיבור ל-Supabase.' });
       scheduleShareLinkFeedbackClear(12000);
@@ -3264,13 +3305,15 @@ export default function App() {
     const rawAmps = acKw * 1.44 * 1.10;
     const standardAmps = [25, 40, 63, 80, 100, 160, 200, 250, 315, 400, 630, 800, 1000, 1250, 1600];
     let requiredConnectionAmps = standardAmps.find((amps) => amps >= rawAmps) || Math.ceil(rawAmps);
-    const baseCalculatedTariff = calculateTariffFromSettings(acKw, adminPrices);
-    const urbanPremiumMatch = resolveUrbanPremiumFromCity(
-      effectiveQuoteForm.clientCity,
-      urbanPremiumCities
-    );
-    const hasUrbanPremium = urbanPremiumMatch.eligible;
-    const projectionStartYear = new Date().getFullYear();
+    const asOf = currentDay();
+    let plan;
+    try {
+      plan = createTariffPlan({clientCity: effectiveQuoteForm.clientCity, priorAc: effectiveQuoteForm.priorAc}, acKw, adminPrices, urbanPremiumCities, asOf);
+    } catch (error) { setErrorMsg(error.message); return; }
+    const tariffPlan = period(asOf) === 'legacy' ? undefined : plan;
+    const baseCalculatedTariff = plan.base;
+    const hasUrbanPremium = plan.eligible && (!tariffPlan || Number(plan.start.slice(0,4)) <= plan.premiumEnd);
+    const projectionStartYear = Number(plan.start.slice(0,4));
     const baseProductionHours = requiredNumberSetting(adminPrices, 'productionHours');
     let productionHoursValid = baseProductionHours;
     let orientationDetails = null;
@@ -3299,103 +3342,11 @@ export default function App() {
     setClientSignature(null); // איפוס חתימה בכל הפקה מחדש של ההצעה
 
     const estimatedYearlyProductionKwhYear1 = sizeKw * productionHoursValid;
-    const degradationRate = 0.0033;
-
-    const getTariffForModelYear = (modelYear) =>
-      getEffectiveTariffForCalendarYear(
-        baseCalculatedTariff,
-        hasUrbanPremium,
-        projectionStartYear + modelYear - 1,
-        adminPrices
-      );
-
-    const getYearlyProductionKwh = (modelYear) =>
-      estimatedYearlyProductionKwhYear1 *
-      Math.pow(1 - degradationRate, modelYear - 1);
-
-    const getYearlyEstimatedIncome = (modelYear) =>
-      getYearlyProductionKwh(modelYear) * getTariffForModelYear(modelYear);
-
-    const calculatedTariff = getTariffForModelYear(1);
-    const estimatedYearlySavingsYear1 = getYearlyEstimatedIncome(1);
-
+    const calculatedTariff = plan.base + (plan.eligible && projectionStartYear <= plan.premiumEnd ? plan.add / 100 : 0);
     const vatRate = requiredNumberSetting(adminPrices, 'vatRate');
     const initialInvestment = effectiveQuoteForm.systemType === 'residential' ? finalPrice * (1 + vatRate / 100) : finalPrice;
-
-    let roiYears = 0;
-    let annualYield = 0;
-    if (estimatedYearlySavingsYear1 > 0 && initialInvestment > 0) {
-      annualYield = (estimatedYearlySavingsYear1 / initialInvestment) * 100;
-      let cumulativeSavings = 0;
-      for (let y = 1; y <= 25; y++) {
-        const yearIncome = getYearlyEstimatedIncome(y);
-        if (yearIncome <= 0) continue;
-        const prevCumulative = cumulativeSavings;
-        cumulativeSavings += yearIncome;
-        if (cumulativeSavings >= initialInvestment) {
-          roiYears = (y - 1) + (initialInvestment - prevCumulative) / yearIncome;
-          break;
-        }
-      }
-    }
-
     const primeRate = requiredNumberSetting(adminPrices, 'primeRate');
     const loanMargin = requiredNumberSetting(adminPrices, 'loanMargin');
-    const annualInterestRate = (primeRate + loanMargin) / 100;
-
-    let remainingDebt = initialInvestment;
-    const loanSimulation = [];
-
-    for (let year = 1; year <= 25; year++) {
-      const currentYearIncome = getYearlyEstimatedIncome(year);
-
-      let yearlyRepaymentAccumulator = 0;
-      let monthlyIncome = currentYearIncome / 12;
-
-      for(let m = 0; m < 12; m++) {
-         if (remainingDebt > 0) {
-           let interestAccrued = remainingDebt * (annualInterestRate / 12);
-           remainingDebt += interestAccrued;
-           
-           if (monthlyIncome >= remainingDebt) {
-              yearlyRepaymentAccumulator += remainingDebt;
-              remainingDebt = 0;
-           } else {
-              yearlyRepaymentAccumulator += monthlyIncome;
-              remainingDebt -= monthlyIncome;
-           }
-         }
-      }
-      
-      let netProfit = currentYearIncome - yearlyRepaymentAccumulator;
-
-      loanSimulation.push({
-        year: year,
-        income: currentYearIncome,
-        repayment: yearlyRepaymentAccumulator,
-        netProfit: netProfit
-      });
-    }
-
-    const getCumulativeIncomeWithDegradation = (years) => {
-      let total = 0;
-      for (let i = 1; i <= years; i++) {
-        total += getYearlyEstimatedIncome(i);
-      }
-      return total;
-    };
-
-    const graphData = [
-      { year: 0, flow: -initialInvestment }, 
-      { year: 5, flow: getCumulativeIncomeWithDegradation(5) - initialInvestment },
-      { year: 10, flow: getCumulativeIncomeWithDegradation(10) - initialInvestment },
-      { year: 15, flow: getCumulativeIncomeWithDegradation(15) - initialInvestment },
-      { year: 20, flow: getCumulativeIncomeWithDegradation(20) - initialInvestment },
-      { year: 25, flow: getCumulativeIncomeWithDegradation(25) - initialInvestment },
-    ];
-    
-    const maxProfit = Math.max(1, ...graphData.map(d => d.flow || 0));
-    const minLoss = Math.min(0, ...graphData.map(d => d.flow || 0));
 
     const showLimitedOffer = Boolean(effectiveQuoteForm.showLimitedOffer);
     const offerExpiresAt = showLimitedOffer ? Date.now() + 7 * 24 * 60 * 60 * 1000 : null;
@@ -3426,25 +3377,15 @@ export default function App() {
       baseCalculatedTariff,
       calculatedTariff,
       hasUrbanPremium,
-      urbanPremiumMatchedCity: urbanPremiumMatch.matchedCity,
-      urbanPremiumAgorotPerKwh: hasUrbanPremium
-        ? requiredNumberSetting(adminPrices, 'urbanPremiumAgorotPerKwh')
-        : 0,
-      urbanPremiumValidUntilYear: hasUrbanPremium
-        ? requiredNumberSetting(adminPrices, 'urbanPremiumValidUntilYear')
-        : null,
+      tariffPlan,
+      urbanPremiumMatchedCity: plan.city,
+      urbanPremiumAgorotPerKwh: hasUrbanPremium ? plan.add : 0,
+      urbanPremiumValidUntilYear: hasUrbanPremium ? plan.premiumEnd : null,
       projectionStartYear,
       requiredConnectionAmps,
       estimatedYearlyProductionKwh: estimatedYearlyProductionKwhYear1,
-      estimatedYearlySavings: estimatedYearlySavingsYear1,
-      roiYears,
-      annualYield,
-      graphData,
-      maxProfit,
-      minLoss,
       loanSettings: { primeRate, loanMargin, annualInterestRate: primeRate + loanMargin },
       pricingSnapshot: buildPricingSnapshot(adminPrices),
-      loanSimulation,
       breakdown: pricing.breakdown,
       hasSolarEdgeQuote: inverterDetailsList.some(inv => inv.isSolarEdge),
       showLimitedOffer,
@@ -3461,7 +3402,10 @@ export default function App() {
           : null,
     };
 
-    setQuoteDraft(quotePayload);
+    if (!tariffPlan) {
+      delete quotePayload.priorAc;
+    }
+    setQuoteDraft({ ...quotePayload, ...recomputeInvestmentMetrics(quotePayload, initialInvestment, adminPrices) });
     setAgentOfferPriceInput(String(getCalculatedClientOfferPrice(quotePayload, adminPrices)));
     setActiveTab('priceConfirm');
     window.scrollTo(0, 0);
@@ -3469,6 +3413,11 @@ export default function App() {
 
   const confirmQuoteWithClientPrice = () => {
     if (!quoteDraft) return;
+    if (stale(quoteDraft.tariffPlan, currentDay())) {
+      backFromPriceConfirm();
+      setErrorMsg('תאריך החישוב השתנה. יש לחשב את ההצעה מחדש.');
+      return;
+    }
     const amount = Math.round(parseFloat(String(agentOfferPriceInput).replace(/,/g, '')) || 0);
     if (!Number.isFinite(amount) || amount <= 0) {
       setErrorMsg('יש להזין סכום תקין ללקוח (מספר חיובי).');
@@ -3492,6 +3441,17 @@ export default function App() {
     setActiveTab('quote');
     window.scrollTo(0, 0);
   };
+
+  useEffect(() => {
+    // A quote loaded via its existing link is an immutable historical document.
+    if (!shareQuoteId && released && (activeTab === 'priceConfirm' || activeTab === 'quote')) {
+      const current = activeTab === 'priceConfirm' ? quoteDraft : generatedQuote;
+      if (current && stale(current.tariffPlan,today)) {
+        setActiveTab('sales');
+        setErrorMsg('תאריך החישוב השתנה. הנתונים נשמרו בטופס. יש לחשב את ההצעה מחדש.');
+      }
+    }
+  }, [activeTab, generatedQuote, quoteDraft, released, shareQuoteId, today]);
 
   const backFromPriceConfirm = () => {
     setQuoteDraft(null);
@@ -4504,7 +4464,7 @@ export default function App() {
                       <div><label className="block text-sm text-slate-400 mb-1">שנת סיום פרמיה אורבנית</label><input type="number" name="urbanPremiumValidUntilYear" value={adminDraft.urbanPremiumValidUntilYear ?? ''} onChange={handleAdminChange} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-white outline-none focus:border-blue-500/60 transition-all" /></div>
                     </div>
                     <div className="pt-4 border-t border-white/8 space-y-3">
-                      <h4 className="text-sm font-medium text-blue-300">מדרגות תעריף חשמל</h4>
+                      <h4 className="text-sm font-medium text-blue-300">מדרגות תעריף חשמל{released && ' · הגדרות לבקשות עד סוף 2026 בלבד. לבקשות 2027 חלות החלטות 75705 ו־75704.'}</h4>
                       {(adminDraft.tariffBands || []).map((band, index) => (
                         <div key={index} className="grid grid-cols-[1fr_1fr_auto] gap-3 items-end">
                           <label className="text-xs text-slate-400">עד kW (ריק במדרגה האחרונה)
@@ -4620,12 +4580,34 @@ export default function App() {
                           className="w-full min-w-0 max-w-full bg-white/5 border border-white/10 rounded-xl p-3.5 text-white outline-none transition-all duration-200 focus:border-blue-500/60 focus:bg-white/8"
                           onFocus={e => e.target.style.boxShadow='0 0 0 3px rgba(59,130,246,0.18)'} onBlur={e => e.target.style.boxShadow='none'} />
                         <p className="mt-2 text-xs text-slate-500 leading-snug">
-                          פרמיה אורבנית (חח&quot;י) — {adminPrices.urbanPremiumAgorotPerKwh} אגורות לתעריף המשוקלל עד {adminPrices.urbanPremiumValidUntilYear} — תתווסף אוטומטית אם היישוב ברשימת הזכאים (התאמה של לפחות 80%).
+                          {released ? 'פרמיה אורבנית לפי שם יישוב מדויק ובכפוף לזכאות. תוספת 6 אג׳ עד סוף 2037 לבקשות משנת 2027, ועד סוף 2042 לבקשות מ־2026.' :
+                            <>פרמיה אורבנית (חח&quot;י) — {adminPrices.urbanPremiumAgorotPerKwh} אגורות לתעריף המשוקלל עד {adminPrices.urbanPremiumValidUntilYear} — תתווסף אוטומטית אם היישוב ברשימת הזכאים (התאמה של לפחות 80%).</>}
                         </p>
                       </div>
                     </div>
                   </div>
                 </div>
+
+                {released && <fieldset className="rounded-2xl border border-white/15 p-5 space-y-3 text-right">
+                  <legend className="px-2 font-bold text-white">תעריף לפי מועד הגשת בקשת החיבור</legend>
+                  <div className="grid gap-3 md:grid-cols-3">
+                    <label className="text-sm text-slate-200">הגשת בקשת חיבור משוערת
+                      <output dir="ltr" data-testid="filing-date" className="block bg-slate-800 p-3 mt-1 rounded-xl text-white">{today.split('-').reverse().join('.')}</output></label>
+                    <label className="text-sm text-slate-200">הפעלה מסחרית משוערת
+                      <output dir="ltr" data-testid="operation-date" className="block bg-slate-800 p-3 mt-1 rounded-xl text-white">{forecastStart.split('-').reverse().join('.')}</output></label>
+                    <label className="text-sm text-slate-200">הספק קודם מאושר (קילוואט AC)
+                      <input type="number" dir="ltr" name="priorAc" min="0" max="630" step="0.01" placeholder="0" value={quoteForm.priorAc} onChange={handleFormChange} className="block w-full bg-slate-800 p-3 mt-1 rounded-xl text-white"/></label>
+                  </div>
+                  <p className="text-sm text-slate-300">התאריכים מחושבים אוטומטית לפי שעון ישראל. {OPERATION_ESTIMATE_HE} אם כבר הוגשה בקשה, יש לאמת את התעריף מול המשרד. בהרחבה יש להזין את ההספק הקודם באותו מקום צרכנות. האומדן מתייחס לתוספת בלבד.</p>
+                  {today.startsWith('2027-') && (
+                    <p className="text-sm text-emerald-200 mt-2" aria-live="polite">
+                      תקופת התעריף המשוערת עד 31.12.2048 · {termLabel(forecastStart)}
+                    </p>
+                  )}
+                  <details className="text-sm text-blue-100"><summary className="cursor-pointer">הנחיות ליועץ · החלטות 75705 ו־75704</summary>
+                    <p className="mt-2">מועד הגשת הבקשה קובע. יש לשמור אסמכתה. עד 15 קילוואט במסלול הרגיל חל תעריף של 48 אג׳ לבקשות 2026, כ־46.02 אג׳ בינואר–יוני 2027 וכ־44.04 אג׳ ביולי–דצמבר. החישוב משוקלל לפי מדרגות AC. יש לאמת יישוב ומונה ייצור לפני הכללת פרמיה. תשובות מחלק ברבעון הראשון עשויות להתעדכן עד 1.4.2027. תעריף 2027 מסתיים ב־31.12.2048.</p>
+                  </details>
+                </fieldset>}
 
                 {/* אפיון המערכת */}
                 <div className="min-w-0 overflow-hidden rounded-2xl border border-white/10 shadow-2xl lg:col-span-2"
@@ -5286,14 +5268,23 @@ export default function App() {
                         whatsappLink={whatsappLink}
                       />
                     )}
+                    {generatedQuote.tariffPlan && <p className="text-center text-sm leading-relaxed text-slate-700 mb-4 print:text-xs">
+                      אומדן במסלול הרגיל לפי מועד הגשה{generatedQuote.tariffPlan.estimated ? ' משוער' : ' שנמסר'} <bdi>{generatedQuote.tariffPlan.date.split('-').reverse().join('.')}</bdi>
+                      {' · '}הפעלה משוערת <bdi>{generatedQuote.tariffPlan.start.split('-').reverse().join('.')}</bdi>{generatedQuote.tariffPlan.assumedSigningDate ? ' · ' + OPERATION_ESTIMATE_HE : ' (מועד ההפעלה המדויק תלוי בחברת החשמל)'}
+                      {generatedQuote.tariffPlan.band !== 'legacy' && <> · תעריף עד <bdi>31.12.2048</bdi> · <strong>{termLabel(generatedQuote.tariffPlan.start,generatedQuote.tariffPlan.last)}</strong> · שנה חלקית מחושבת לפי ימים</>}
+                      {generatedQuote.tariffPlan.existing > 0 && ' · להרחבה בלבד, הספק קודם ' + generatedQuote.tariffPlan.existing + ' קילוואט'}
+                      {' · '}בכפוף לאישור המחלק ולשיטת ההתחשבנות. החישוב מניח תשלום על מלוא הייצור.
+                    </p>}
                     {generatedQuote.hasUrbanPremium && (
                       <div className="mx-auto mb-6 max-w-4xl rounded-2xl border border-emerald-300/90 bg-gradient-to-br from-emerald-50 via-white to-teal-50 px-6 py-5 text-center shadow-md print:mb-8">
                         <div className="mb-2 flex items-center justify-center gap-2 text-emerald-800">
                           <Award className="h-7 w-7 shrink-0" aria-hidden />
-                          <span className="text-xl font-black tracking-tight">ברכות!</span>
+                          <span className="text-xl font-black tracking-tight">{generatedQuote.tariffPlan ? 'אומדן פרמיה אורבנית' : 'ברכות!'}</span>
                         </div>
                         <p className="break-words px-1 text-base font-medium leading-relaxed text-slate-800 sm:px-2">
-                          {(generatedQuote.clientCity || '').trim()
+                          {generatedQuote.tariffPlan ?
+                            'האומדן עבור ' + generatedQuote.urbanPremiumMatchedCity + ' כולל תוספת של ' + generatedQuote.urbanPremiumAgorotPerKwh + ' אג׳ לקוט״ש עד 31.12.' + generatedQuote.urbanPremiumValidUntilYear + ', בכפוף לאימות זכאות ולמדידת הייצור.' :
+                            (generatedQuote.clientCity || '').trim()
                             ? `על פי הנתונים ובהתאם לעיר ${(generatedQuote.clientCity || '').trim()}, בה עתידה להיות התקנת המערכת — אתם זכאים לפרמיה אורבנית מתעריף חברת החשמל, הכוללת תוספת של ${generatedQuote.urbanPremiumAgorotPerKwh} אגורות לתעריף המשוקלל עד שנת ${generatedQuote.urbanPremiumValidUntilYear}.`
                             : `על פי הנתונים שהוזנו בהצעה זו — הפרויקט זכאי לפרמיה אורבנית מתעריף חברת החשמל, עם תוספת של ${generatedQuote.urbanPremiumAgorotPerKwh} אגורות לתעריף המשוקלל עד שנת ${generatedQuote.urbanPremiumValidUntilYear}.`}
                         </p>
@@ -5673,7 +5664,7 @@ export default function App() {
                        generatedQuote.showLoanSimulation ? 'quote-print-cashflow-sheet' : ''
                      }`}
                    >
-                      <h3 className="text-lg font-bold text-blue-900 mb-4 flex items-center gap-2 print:mb-2 print:text-base"><TrendingUp className="text-orange-500 w-5 h-5"/> תחזית תזרים מזומנים (25 שנה)</h3>
+                      <h3 className="text-lg font-bold text-blue-900 mb-4 flex items-center gap-2 print:mb-2 print:text-base"><TrendingUp className="text-orange-500 w-5 h-5"/> תחזית תזרים מזומנים ({generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' ? termLabel(generatedQuote.tariffPlan.start) + ' עד סוף 2048' : '25 שנה'})</h3>
                       
                       <div className="quote-print-cashflow-chart h-48 sm:h-52 flex items-end justify-between gap-2 md:gap-6 mt-6 relative border-b-2 border-slate-300 pb-2 print:mt-3 print:h-36">
                         {/* 0 Line marker */}
@@ -5708,7 +5699,7 @@ export default function App() {
                                
                                {/* Year Label */}
                                <div className="absolute -bottom-8 text-xs md:text-sm font-medium text-slate-600">
-                                 {point.year === 0 ? 'התקנה' : `שנה ${point.year}`}
+                                 {point.year === 0 ? 'התקנה' : (generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' && point.year === generatedQuote.tariffPlan.years) ? 'סוף 2048' : `שנה ${point.year}`}
                                </div>
                             </div>
                           )
@@ -5736,7 +5727,7 @@ export default function App() {
                      <QuoteExpandableSection
                        title="תכנית פיננסית — מימון 100% בנקאי"
                        subtitle={`פריים + ${generatedQuote.loanSettings.loanMargin}% (ריבית משוערת: ${generatedQuote.loanSettings.annualInterestRate}%)`}
-                       teaser={`רווח נטו צפוי ל־25 שנה: ₪${Math.round(
+                       teaser={`רווח נטו צפוי ${generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' ? 'עד סוף 2048' : 'ל־25 שנה'}: ₪${Math.round(
                          generatedQuote.loanSimulation.reduce((acc, row) => acc + row.netProfit, 0)
                        ).toLocaleString('he-IL')}`}
                        className="max-w-5xl"
@@ -5775,14 +5766,18 @@ export default function App() {
                               <tbody>
                                  {generatedQuote.loanSimulation.map((row) => (
                                     <tr key={row.year} className="border-b border-slate-100 hover:bg-blue-50/50 transition-colors">
-                                       <td className="py-2 px-1 sm:px-2 font-semibold text-slate-800 tabular-nums align-middle">{row.year}</td>
+                                       <td className="py-2 px-1 sm:px-2 font-semibold text-slate-800 tabular-nums align-middle">
+                                         {row.year}
+                                         {generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' &&
+                                           <bdi dir="ltr" className="block text-[10px] font-normal whitespace-normal text-slate-600 print:hidden">{operatingDates(generatedQuote.tariffPlan,row.year)}</bdi>}
+                                       </td>
                                        <td className="py-2 px-1 sm:px-2 font-medium text-slate-700 tabular-nums align-middle break-normal">₪{Math.round(row.income).toLocaleString()}</td>
                                        <td className="py-2 px-1 sm:px-2 font-medium text-red-600 tabular-nums align-middle break-normal">{row.repayment > 0 ? `- ₪${Math.round(row.repayment).toLocaleString()}` : '—'}</td>
                                        <td className="py-2 px-1 sm:px-2 font-bold text-green-700 tabular-nums align-middle break-normal">{row.netProfit > 0 ? `₪${Math.round(row.netProfit).toLocaleString()}` : '—'}</td>
                                     </tr>
                                  ))}
                                  <tr className="bg-blue-50/80 font-black text-blue-900">
-                                    <td className="py-3 px-1 sm:px-2 border-t-2 border-blue-200 rounded-br-xl whitespace-normal leading-tight align-middle">סה״כ<br className="sm:hidden" /> 25 שנה</td>
+                                    <td className="py-3 px-1 sm:px-2 border-t-2 border-blue-200 rounded-br-xl whitespace-normal leading-tight align-middle">סה״כ<br className="sm:hidden" /> {generatedQuote.tariffPlan && generatedQuote.tariffPlan.band !== 'legacy' ? 'עד 2048' : '25 שנה'}</td>
                                     <td className="py-3 px-1 sm:px-2 border-t-2 border-blue-200 tabular-nums align-middle break-normal">₪{Math.round(generatedQuote.loanSimulation.reduce((acc, row) => acc + row.income, 0)).toLocaleString()}</td>
                                     <td className="py-3 px-1 sm:px-2 border-t-2 border-blue-200 text-red-600 tabular-nums align-middle break-normal">- ₪{Math.round(generatedQuote.loanSimulation.reduce((acc, row) => acc + row.repayment, 0)).toLocaleString()}</td>
                                     <td className="py-3 px-1 sm:px-2 border-t-2 border-blue-200 text-green-700 rounded-bl-xl tabular-nums align-middle break-normal">₪{Math.round(generatedQuote.loanSimulation.reduce((acc, row) => acc + row.netProfit, 0)).toLocaleString()}</td>
